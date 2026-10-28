@@ -1,0 +1,62 @@
+export type AssetCategory = 'html' | 'css' | 'js' | 'image' | 'font' | 'media' | 'other';
+
+export interface CrawlConfig {
+  rootUrl: string;
+  maxDepth: number; // 1 to 5
+  maxPages: number; // e.g. 5 to 100
+  includeImages: boolean;
+  includeStyles: boolean;
+  includeScripts: boolean;
+  includeFonts: boolean;
+}
+
+export interface CrawledPage {
+  id: string;
+  url: string;
+  title: string;
+  relativePath: string;
+  depth: number;
+  status: number;
+  sizeBytes: number;
+  rawHtml: string;
+  rewrittenHtml: string;
+  subpagesDiscovered: string[];
+  assetsLinked: string[];
+}
+
+export interface CrawledAsset {
+  id: string;
+  originalUrl: string;
+  relativePath: string;
+  category: AssetCategory;
+  mimeType: string;
+  sizeBytes: number;
+  status: number;
+  isText: boolean;
+  textContent?: string;
+  base64Data?: string;
+  blobUrl?: string;
+}
+
+export interface LogEntry {
+  id: string;
+  timestamp: string;
+  type: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+  details?: string;
+}
+
+export interface CrawlStats {
+  pagesDiscovered: number;
+  pagesCrawled: number;
+  assetsDiscovered: number;
+  assetsDownloaded: number;
+  totalBytes: number;
+  startTime: number;
+  endTime?: number;
+  currentAction: string;
+}
+
+export type CrawlStatus = 'idle' | 'crawling' | 'paused' | 'completed' | 'cancelled' | 'error';
+
+export type StudioTab = 'preview' | 'assets' | 'code' | 'structure' | 'logs';

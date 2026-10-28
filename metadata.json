@@ -1,0 +1,6 @@
+{
+  "name": "SiteVault - Website Downloader & Offline Studio",
+  "description": "Download complete websites with deep multi-level crawling, offline asset bundling, live sandboxed preview, asset inspector, and organized ZIP export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

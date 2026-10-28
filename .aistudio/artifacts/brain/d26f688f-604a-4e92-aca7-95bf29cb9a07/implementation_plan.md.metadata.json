@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for the WebScarab Website Downloader & Offline Studio, featuring multi-level crawling, asset harvesting, offline link rewriting, sandboxed live preview, asset inspector, code viewer, and ZIP export.",
+  "updatedAt":  "2026-10-28T19:44:19.542187552Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
