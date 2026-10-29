@@ -186,6 +186,9 @@ export class CrawlerEngine {
           this.stats.pagesCrawled = this.pages.size;
           this.stats.totalBytes += data.sizeBytes;
 
+          const elapsedSec = (Date.now() - this.stats.startTime) / 1000;
+          this.stats.pagesPerSecond = elapsedSec > 0 ? parseFloat((this.stats.pagesCrawled / elapsedSec).toFixed(1)) : 0;
+
           this.addLog('success', `Captured [Depth ${item.depth}] ${page.title} (${formatBytes(data.sizeBytes)})`, page.relativePath);
 
           // Queue new subpages if within max depth
@@ -239,6 +242,8 @@ export class CrawlerEngine {
       }
 
       this.stats.endTime = Date.now();
+      const totalElapsed = Math.max(0.1, (this.stats.endTime - this.stats.startTime) / 1000);
+      this.stats.pagesPerSecond = parseFloat((this.stats.pagesCrawled / totalElapsed).toFixed(1));
       if (this.cancelRequested) {
         this.status = 'cancelled';
         this.stats.currentAction = 'Crawl cancelled by user';
@@ -377,26 +382,110 @@ export class CrawlerEngine {
   public async generateZip(onZipProgress?: (percent: number) => void): Promise<Blob> {
     const zip = new JSZip();
 
-    // 1. Add all HTML pages
-    for (const page of this.pages.values()) {
-      zip.file(page.relativePath, page.rewrittenHtml || page.rawHtml);
-    }
+    const bundleType = this.config.quickExportBundle || 'full';
 
-    // 2. Add all assets
-    for (const asset of this.assets.values()) {
-      if (asset.base64Data) {
-        zip.file(asset.relativePath, asset.base64Data, { base64: true });
-      } else if (asset.textContent) {
-        zip.file(asset.relativePath, asset.textContent);
+    if (bundleType === 'images-only') {
+      // 1. Add all images
+      let imageCount = 0;
+      const imageList: string[] = [];
+      for (const asset of this.assets.values()) {
+        if (asset.category === 'image') {
+          if (asset.base64Data) {
+            zip.file(asset.relativePath, asset.base64Data, { base64: true });
+            imageList.push(asset.relativePath);
+            imageCount++;
+          }
+        }
       }
-    }
 
-    // 3. Add informative offline guide README.txt
-    const readme = `================================================================================
-SiteVault Offline Website Archive
+      // Add simple visual image gallery HTML
+      const galleryHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Images Export - ${this.config.rootUrl}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #09090b; color: #f4f4f5; margin: 0; padding: 24px; }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    p { font-size: 13px; color: #a1a1aa; margin-bottom: 24px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+    .card { background: #18181b; border: 1px solid #27272a; border-radius: 8px; overflow: hidden; padding: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    img { max-width: 100%; max-height: 180px; object-fit: contain; }
+    .name { font-size: 11px; font-family: monospace; color: #a1a1aa; margin-top: 8px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Images-Only Bundle (${imageCount} images)</h1>
+  <p>Source: ${this.config.rootUrl} &middot; Crawled: ${new Date().toLocaleDateString()}</p>
+  <div class="grid">
+    ${imageList.map(img => `<div class="card"><img src="${img}" alt="${img}" /><div class="name">${img}</div></div>`).join('\n    ')}
+  </div>
+</body>
+</html>`;
+      zip.file('gallery.html', galleryHtml);
+
+      zip.file('README.txt', `================================================================================
+SiteVault Images-Only Bundle
 ================================================================================
-
 Target URL:        ${this.config.rootUrl}
+Export Type:       Images-Only Bundle
+Total Images:      ${imageCount}
+Crawled On:        ${new Date().toISOString()}
+
+Open "gallery.html" to view all captured images in a single local gallery.
+All individual image files are stored in the /assets/image/ directory.
+`);
+    } else if (bundleType === 'code-only') {
+      // 1. Add all HTML pages
+      for (const page of this.pages.values()) {
+        zip.file(page.relativePath, page.rewrittenHtml || page.rawHtml);
+      }
+
+      // 2. Add only CSS and JS scripts
+      let codeAssetCount = 0;
+      for (const asset of this.assets.values()) {
+        if (asset.category === 'css' || asset.category === 'js' || asset.isText) {
+          if (asset.textContent) {
+            zip.file(asset.relativePath, asset.textContent);
+            codeAssetCount++;
+          } else if (asset.base64Data) {
+            zip.file(asset.relativePath, asset.base64Data, { base64: true });
+            codeAssetCount++;
+          }
+        }
+      }
+
+      zip.file('README.txt', `================================================================================
+SiteVault Code-Only Bundle (HTML, CSS & JS)
+================================================================================
+Target URL:        ${this.config.rootUrl}
+Export Type:       Code-Only Bundle (Excluded heavy media)
+Total HTML Pages:  ${this.pages.size}
+Total Code Assets: ${codeAssetCount}
+Crawled On:        ${new Date().toISOString()}
+
+Double-click "index.html" to view the code and structure offline.
+All stylesheets and scripts are saved in /assets/css/ and /assets/js/.
+`);
+    } else {
+      // Full site archive
+      for (const page of this.pages.values()) {
+        zip.file(page.relativePath, page.rewrittenHtml || page.rawHtml);
+      }
+
+      for (const asset of this.assets.values()) {
+        if (asset.base64Data) {
+          zip.file(asset.relativePath, asset.base64Data, { base64: true });
+        } else if (asset.textContent) {
+          zip.file(asset.relativePath, asset.textContent);
+        }
+      }
+
+      const readme = `================================================================================
+SiteVault Offline Website Archive (Full Site)
+================================================================================
+Target URL:        ${this.config.rootUrl}
+Export Type:       Full Site Bundle (All Pages & Assets)
 Crawled On:        ${new Date().toISOString()}
 Total Pages:       ${this.pages.size}
 Total Assets:      ${this.stats.assetsDownloaded}
@@ -409,20 +498,9 @@ HOW TO BROWSE THIS ARCHIVE OFFLINE:
 3. All internal links, stylesheets, scripts, and media have been rewritten to
    relative offline paths, meaning you can browse the site completely disconnected
    from the internet!
-
-FOLDER STRUCTURE:
---------------------------------------------------------------------------------
-/index.html              -> Main website entry point
-/*.html                  -> Captured subpages
-/assets/css/             -> Harvested stylesheets (.css)
-/assets/js/              -> Harvested scripts (.js)
-/assets/image/           -> Harvested images and graphics (.png, .jpg, .svg, etc.)
-/assets/font/            -> Harvested web fonts (.woff2, .ttf)
-
-Captured using SiteVault Offline Studio.
-================================================================================
 `;
-    zip.file('README.txt', readme);
+      zip.file('README.txt', readme);
+    }
 
     return await zip.generateAsync({
       type: 'blob',

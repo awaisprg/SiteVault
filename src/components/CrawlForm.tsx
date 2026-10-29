@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CrawlConfig, CrawlStats, CrawlStatus } from '../types/crawler';
+import { CrawlConfig, CrawlStats, CrawlStatus, QuickExportBundle } from '../types/crawler';
 import { formatBytes } from '../utils/urlHelper';
 import {
   Download,
@@ -10,9 +10,15 @@ import {
   SlidersHorizontal,
   CheckCircle2,
   Loader2,
-  ShieldCheck,
   Layers,
   ArrowRight,
+  Activity,
+  HardDrive,
+  Clock,
+  FolderArchive,
+  Image as ImageIcon,
+  FileCode,
+  Package,
 } from 'lucide-react';
 
 interface CrawlFormProps {
@@ -72,12 +78,59 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
     }
   };
 
+  const handleSelectExportBundle = (bundle: QuickExportBundle) => {
+    if (bundle === 'images-only') {
+      onConfigChange({
+        ...config,
+        quickExportBundle: 'images-only',
+        includeImages: true,
+        includeStyles: false,
+        includeScripts: false,
+        includeFonts: false,
+      });
+    } else if (bundle === 'code-only') {
+      onConfigChange({
+        ...config,
+        quickExportBundle: 'code-only',
+        includeImages: false,
+        includeStyles: true,
+        includeScripts: true,
+        includeFonts: false,
+      });
+    } else {
+      onConfigChange({
+        ...config,
+        quickExportBundle: 'full',
+        includeImages: true,
+        includeStyles: true,
+        includeScripts: true,
+        includeFonts: true,
+      });
+    }
+  };
+
   const currentMode =
     config.maxDepth === 1
       ? 'single'
       : config.maxDepth === 2 && config.maxPages <= 20
       ? 'website'
       : 'deep';
+
+  const exportBundle = config.quickExportBundle || 'full';
+
+  // Compute elapsed time, throughput, and progress percentage
+  const elapsedSec = stats.startTime
+    ? Math.max(0.1, ((stats.endTime || Date.now()) - stats.startTime) / 1000)
+    : 1;
+
+  const throughput = typeof stats.pagesPerSecond === 'number' && stats.pagesPerSecond >= 0
+    ? stats.pagesPerSecond
+    : stats.pagesCrawled > 0
+    ? parseFloat((stats.pagesCrawled / elapsedSec).toFixed(1))
+    : 0;
+
+  const targetPages = Math.min(Math.max(stats.pagesDiscovered, 1), config.maxPages);
+  const progressPercent = Math.min(100, Math.round((stats.pagesCrawled / targetPages) * 100));
 
   // --- HERO CENTERED VIEW (High Visibility in Center of Screen) ---
   if (isHero) {
@@ -100,8 +153,9 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
         </div>
 
         {/* The Centered Main Box */}
-        <div className="w-full bg-zinc-900 border border-zinc-700/80 hover:border-zinc-600 rounded-2xl shadow-2xl p-3 sm:p-4 transition-all">
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+        <div className="w-full bg-zinc-900 border border-zinc-700/80 hover:border-zinc-600 rounded-2xl shadow-2xl p-4 sm:p-5 transition-all space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {/* Top row: URL Input, Scope, Actions */}
             <div className="flex flex-col lg:flex-row items-stretch gap-2.5">
               {/* Large URL Input */}
               <div className="relative flex-1">
@@ -208,9 +262,74 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                   type="button"
                   onClick={() => setShowAdvanced(!showAdvanced)}
                   title="Customize download settings"
-                  className="h-14 w-14 flex items-center justify-center bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800 rounded-xl transition-colors cursor-pointer shrink-0"
+                  className={`h-14 w-14 flex items-center justify-center border rounded-xl transition-colors cursor-pointer shrink-0 ${
+                    showAdvanced
+                      ? 'bg-blue-600/20 border-blue-500/40 text-blue-400'
+                      : 'bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border-zinc-800'
+                  }`}
                 >
                   <SlidersHorizontal className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* QUICK EXPORT SETTING BAR */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-zinc-800/80">
+              <div className="flex items-center gap-2 text-xs">
+                <Package className="w-4 h-4 text-blue-400 shrink-0" />
+                <span className="font-semibold text-zinc-300">Quick Export:</span>
+                <span className="text-zinc-500 text-[11px] hidden sm:inline">
+                  {exportBundle === 'full'
+                    ? 'Full site archive with all pages, styling & media'
+                    : exportBundle === 'images-only'
+                    ? 'Images-only bundle + local visual gallery'
+                    : 'Code-only bundle with HTML, CSS & JS (no media)'}
+                </span>
+              </div>
+
+              {/* Bundle Selector Buttons */}
+              <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-1 shrink-0 text-xs font-medium">
+                <button
+                  type="button"
+                  disabled={isCrawling || isPaused}
+                  onClick={() => handleSelectExportBundle('full')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                    exportBundle === 'full'
+                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title="Archive all pages, CSS, JS, images, and fonts"
+                >
+                  <FolderArchive className="w-3.5 h-3.5" />
+                  <span>Full Site</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isCrawling || isPaused}
+                  onClick={() => handleSelectExportBundle('images-only')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                    exportBundle === 'images-only'
+                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title="Extract all photos, graphics, and generate an image gallery"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Images Only</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isCrawling || isPaused}
+                  onClick={() => handleSelectExportBundle('code-only')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                    exportBundle === 'code-only'
+                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title="Fast code package: HTML structure, CSS stylesheets, and JS scripts"
+                >
+                  <FileCode className="w-3.5 h-3.5" />
+                  <span>Code Only</span>
                 </button>
               </div>
             </div>
@@ -259,7 +378,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                 </div>
 
                 <div>
-                  <span className="font-semibold text-zinc-200 block mb-1">Included Assets</span>
+                  <span className="font-semibold text-zinc-200 block mb-1">Individual Asset Overrides</span>
                   <div className="flex items-center gap-3 text-zinc-300">
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -293,33 +412,97 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
               </div>
             )}
 
-            {/* Live Progress Bar when crawling */}
-            {isCrawling && (
-              <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-2.5 animate-in fade-in">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2 text-zinc-200">
-                    <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
-                    <span className="font-semibold">Downloading Website...</span>
+            {/* ENHANCED REAL-TIME PROGRESS BAR & CRAWLSTATS IN HERO VIEW */}
+            {(isCrawling || isPaused) && (
+              <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-3.5 animate-in fade-in">
+                {/* Header row with current action & real-time progress percentage */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+                  <div className="flex items-center gap-2.5 text-xs text-zinc-200 min-w-0">
+                    <Loader2 className={`w-4 h-4 text-blue-400 shrink-0 ${isCrawling ? 'animate-spin' : ''}`} />
+                    <span className="font-bold text-white shrink-0">
+                      {isPaused ? 'Download Paused' : 'Downloading Website'}
+                    </span>
                     <span className="text-zinc-600">·</span>
-                    <span className="text-zinc-400 truncate max-w-xs">{stats.currentAction}</span>
+                    <span className="text-zinc-400 truncate max-w-sm font-mono text-[11px]">{stats.currentAction}</span>
                   </div>
-                  <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-zinc-400">
-                    <span>{stats.pagesCrawled} pages</span>
-                    <span>{stats.assetsDownloaded} assets</span>
-                    <span className="text-blue-400 font-bold">{formatBytes(stats.totalBytes)}</span>
+
+                  {/* Real-time progress percentage */}
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                    <span className="text-xs text-zinc-400">Progress:</span>
+                    <span className="font-mono text-base font-bold text-blue-400 tabular-nums">
+                      {progressPercent}%
+                    </span>
                   </div>
                 </div>
-                <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-blue-500 transition-all duration-300 rounded-full"
-                    style={{
-                      width: `${
-                        stats.pagesDiscovered > 0
-                          ? Math.min(100, Math.round((stats.pagesCrawled / Math.min(stats.pagesDiscovered, config.maxPages)) * 100))
-                          : 25
-                      }%`,
-                    }}
-                  />
+
+                {/* Real-Time Progress Bar */}
+                <div className="space-y-1.5">
+                  <div className="w-full h-3 bg-zinc-900 rounded-full overflow-hidden p-0.5 border border-zinc-800">
+                    <div
+                      className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-blue-400 transition-all duration-300 rounded-full shadow-sm"
+                      style={{ width: `${Math.max(4, progressPercent)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
+                    <span>0%</span>
+                    <span>{stats.pagesCrawled} of {targetPages} target pages</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+
+                {/* Real-time CrawlStats Telemetry Grid with Throughput Indicator */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                  {/* Throughput Indicator (pages/second) */}
+                  <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 flex items-center gap-2.5 shadow-sm">
+                    <div className="w-8 h-8 rounded-lg bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
+                      <Activity className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase font-semibold text-zinc-500 block leading-tight">Throughput</span>
+                      <div className="font-mono text-xs sm:text-sm font-bold text-blue-400 tabular-nums truncate">
+                        {throughput} <span className="text-[10px] font-normal text-zinc-400">pages/sec</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pages Crawled */}
+                  <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 flex items-center gap-2.5 shadow-sm">
+                    <div className="w-8 h-8 rounded-lg bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0">
+                      <Layers className="w-4 h-4 text-blue-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase font-semibold text-zinc-500 block leading-tight">Pages</span>
+                      <div className="font-mono text-xs sm:text-sm font-bold text-zinc-200 tabular-nums truncate">
+                        {stats.pagesCrawled} <span className="text-[10px] font-normal text-zinc-500">/ {stats.pagesDiscovered}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Assets Downloaded */}
+                  <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 flex items-center gap-2.5 shadow-sm">
+                    <div className="w-8 h-8 rounded-lg bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0">
+                      <HardDrive className="w-4 h-4 text-zinc-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase font-semibold text-zinc-500 block leading-tight">Assets</span>
+                      <div className="font-mono text-xs sm:text-sm font-bold text-zinc-200 tabular-nums truncate">
+                        {stats.assetsDownloaded} <span className="text-[10px] font-normal text-zinc-500">saved</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Total Transferred & Elapsed */}
+                  <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-2.5 flex items-center gap-2.5 shadow-sm">
+                    <div className="w-8 h-8 rounded-lg bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4 text-zinc-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase font-semibold text-zinc-500 block leading-tight">Data / Time</span>
+                      <div className="font-mono text-xs sm:text-sm font-bold text-zinc-200 tabular-nums truncate">
+                        {formatBytes(stats.totalBytes)} <span className="text-[10px] font-normal text-zinc-500">({Math.floor(elapsedSec)}s)</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -335,11 +518,15 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                     <h4 className="text-sm font-bold text-white flex items-center gap-2">
                       <span>Download Complete!</span>
                       <span className="font-mono text-xs font-normal text-zinc-400">
-                        ({stats.pagesCrawled} pages · {stats.assetsDownloaded} assets · {formatBytes(stats.totalBytes)})
+                        ({stats.pagesCrawled} pages · {throughput} pages/sec · {stats.assetsDownloaded} assets · {formatBytes(stats.totalBytes)})
                       </span>
                     </h4>
                     <p className="text-xs text-zinc-400 mt-0.5">
-                      Ready to view offline. Open index.html to browse without internet.
+                      {exportBundle === 'images-only'
+                        ? 'Images extracted into bundle. Includes gallery.html to view photos.'
+                        : exportBundle === 'code-only'
+                        ? 'Code bundle ready. Open index.html to view offline structure.'
+                        : 'Ready to view offline. Open index.html to browse without internet.'}
                     </p>
                   </div>
                 </div>
@@ -376,7 +563,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
         <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-8 text-xs text-zinc-400 mt-8 select-none">
           <div className="flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
-            <span>Preserves CSS, JS & Images</span>
+            <span>Full Site, Images-Only or Code-Only Bundles</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
@@ -394,7 +581,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
   // --- COMPACT VIEW (For when user is viewing Preview or Files) ---
   return (
     <div className="bg-zinc-900 border-b border-zinc-800 px-4 sm:px-6 py-3 transition-all">
-      <form onSubmit={handleSubmit} className="max-w-5xl mx-auto space-y-2.5">
+      <form onSubmit={handleSubmit} className="max-w-6xl mx-auto space-y-2.5">
         <div className="flex flex-col sm:flex-row items-stretch gap-2">
           {/* URL Input */}
           <div className="relative flex-1">
@@ -411,6 +598,52 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
             />
           </div>
 
+          {/* Quick Export Bundle Switcher */}
+          <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-0.5 shrink-0 text-xs font-medium">
+            <button
+              type="button"
+              disabled={isCrawling || isPaused}
+              onClick={() => handleSelectExportBundle('full')}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                exportBundle === 'full'
+                  ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Full Site Bundle"
+            >
+              <FolderArchive className="w-3.5 h-3.5" />
+              <span>Full</span>
+            </button>
+            <button
+              type="button"
+              disabled={isCrawling || isPaused}
+              onClick={() => handleSelectExportBundle('images-only')}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                exportBundle === 'images-only'
+                  ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Images-Only Bundle"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>Images</span>
+            </button>
+            <button
+              type="button"
+              disabled={isCrawling || isPaused}
+              onClick={() => handleSelectExportBundle('code-only')}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                exportBundle === 'code-only'
+                  ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Code-Only Bundle"
+            >
+              <FileCode className="w-3.5 h-3.5" />
+              <span>Code</span>
+            </button>
+          </div>
+
           {/* Scope Selector */}
           <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-0.5 shrink-0 text-xs font-medium">
             <button
@@ -423,7 +656,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Single Page
+              Single
             </button>
             <button
               type="button"
@@ -435,7 +668,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Whole Site
+              Site
             </button>
             <button
               type="button"
@@ -447,7 +680,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Deep Archive
+              Deep
             </button>
           </div>
 
@@ -497,31 +730,31 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
           </div>
         </div>
 
-        {/* Progress Bar in Compact View */}
-        {isCrawling && (
-          <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 space-y-1.5">
+        {/* Real-time Progress Bar and Throughput in Compact View */}
+        {(isCrawling || isPaused) && (
+          <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 space-y-2">
             <div className="flex items-center justify-between text-[11px]">
               <div className="flex items-center gap-2 text-zinc-300">
-                <Loader2 className="w-3 h-3 text-blue-400 animate-spin" />
-                <span className="font-semibold">Downloading...</span>
+                <Loader2 className={`w-3 h-3 text-blue-400 ${isCrawling ? 'animate-spin' : ''}`} />
+                <span className="font-semibold">{isPaused ? 'Paused' : 'Downloading...'}</span>
+                <span className="text-zinc-600">·</span>
                 <span className="text-zinc-500 truncate max-w-xs">{stats.currentAction}</span>
               </div>
-              <div className="flex items-center gap-2 font-mono tabular-nums text-zinc-400">
-                <span>{stats.pagesCrawled} pages</span>
+              <div className="flex items-center gap-3 font-mono tabular-nums text-zinc-400">
+                <span className="text-blue-400 font-bold">{progressPercent}%</span>
+                <span className="text-blue-400 flex items-center gap-1">
+                  <Activity className="w-3 h-3" />
+                  {throughput} pg/s
+                </span>
+                <span>{stats.pagesCrawled}/{targetPages} pages</span>
                 <span>{stats.assetsDownloaded} assets</span>
-                <span className="text-blue-400 font-bold">{formatBytes(stats.totalBytes)}</span>
+                <span className="text-zinc-200 font-semibold">{formatBytes(stats.totalBytes)}</span>
               </div>
             </div>
-            <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden">
+            <div className="w-full h-1.5 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800/80">
               <div
-                className="h-full bg-blue-500 transition-all duration-300 rounded-full"
-                style={{
-                  width: `${
-                    stats.pagesDiscovered > 0
-                      ? Math.min(100, Math.round((stats.pagesCrawled / Math.min(stats.pagesDiscovered, config.maxPages)) * 100))
-                      : 25
-                  }%`,
-                }}
+                className="h-full bg-gradient-to-r from-blue-600 to-blue-400 transition-all duration-300 rounded-full"
+                style={{ width: `${Math.max(4, progressPercent)}%` }}
               />
             </div>
           </div>

@@ -1,5 +1,7 @@
 export type AssetCategory = 'html' | 'css' | 'js' | 'image' | 'font' | 'media' | 'other';
 
+export type QuickExportBundle = 'full' | 'images-only' | 'code-only';
+
 export interface CrawlConfig {
   rootUrl: string;
   maxDepth: number; // 1 to 5
@@ -8,6 +10,7 @@ export interface CrawlConfig {
   includeStyles: boolean;
   includeScripts: boolean;
   includeFonts: boolean;
+  quickExportBundle?: QuickExportBundle;
 }
 
 export interface CrawledPage {
@@ -55,6 +58,7 @@ export interface CrawlStats {
   startTime: number;
   endTime?: number;
   currentAction: string;
+  pagesPerSecond?: number;
 }
 
 export type CrawlStatus = 'idle' | 'crawling' | 'paused' | 'completed' | 'cancelled' | 'error';

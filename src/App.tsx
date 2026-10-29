@@ -27,6 +27,7 @@ export default function App() {
     includeStyles: true,
     includeScripts: true,
     includeFonts: true,
+    quickExportBundle: 'full',
   });
 
   const [status, setStatus] = useState<CrawlStatus>('idle');
