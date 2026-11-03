@@ -28,6 +28,7 @@ export default function App() {
     includeScripts: true,
     includeFonts: true,
     quickExportBundle: 'full',
+    maxAssetSizeMB: 10,
   });
 
   const [status, setStatus] = useState<CrawlStatus>('idle');

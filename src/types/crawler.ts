@@ -11,6 +11,7 @@ export interface CrawlConfig {
   includeScripts: boolean;
   includeFonts: boolean;
   quickExportBundle?: QuickExportBundle;
+  maxAssetSizeMB?: number; // 0 or undefined = No Limit, e.g. 2, 5, 10, 25, 50
 }
 
 export interface CrawledPage {
@@ -39,6 +40,8 @@ export interface CrawledAsset {
   textContent?: string;
   base64Data?: string;
   blobUrl?: string;
+  skipped?: boolean;
+  skipReason?: string;
 }
 
 export interface LogEntry {

@@ -35,6 +35,8 @@ interface UnifiedAssetItem {
   base64Data?: string;
   blobUrl?: string;
   isPage: boolean;
+  skipped?: boolean;
+  skipReason?: string;
 }
 
 export const AssetInspector: React.FC<AssetInspectorProps> = ({
@@ -62,6 +64,7 @@ export const AssetInspector: React.FC<AssetInspectorProps> = ({
       base64Data: undefined,
       blobUrl: undefined,
       isPage: true,
+      skipped: false,
     }));
 
     const assetItems: UnifiedAssetItem[] = assets.map((a) => ({
@@ -267,17 +270,26 @@ export const AssetInspector: React.FC<AssetInspectorProps> = ({
 
                   {/* Status */}
                   <td className="py-2 px-3 whitespace-nowrap text-center">
-                    <span
-                      className={`font-semibold tabular-nums ${
-                        item.status === 200 || item.status === 0
-                          ? 'text-emerald-400'
-                          : item.status >= 400
-                          ? 'text-red-400'
-                          : 'text-amber-400'
-                      }`}
-                    >
-                      {item.status || 200}
-                    </span>
+                    {item.skipped ? (
+                      <span
+                        className="text-[10px] font-semibold text-amber-300 bg-amber-950/60 border border-amber-800/60 px-1.5 py-0.5 rounded cursor-help"
+                        title={item.skipReason || 'Asset excluded due to size threshold'}
+                      >
+                        Skipped
+                      </span>
+                    ) : (
+                      <span
+                        className={`font-semibold tabular-nums ${
+                          item.status === 200 || item.status === 0
+                            ? 'text-emerald-400'
+                            : item.status >= 400
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {item.status || 200}
+                      </span>
+                    )}
                   </td>
 
                   {/* Actions */}

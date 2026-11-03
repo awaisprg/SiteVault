@@ -290,11 +290,13 @@ app.post('/api/crawl-page', async (req: Request, res: Response) => {
 
 // Fetch asset and return as base64 with metadata
 app.post('/api/fetch-asset', async (req: Request, res: Response) => {
-  const { url } = req.body;
+  const { url, maxAssetSizeMB } = req.body;
   if (!url) {
     res.status(400).json({ error: 'Missing "url" in body' });
     return;
   }
+
+  const maxBytes = maxAssetSizeMB && Number(maxAssetSizeMB) > 0 ? Number(maxAssetSizeMB) * 1024 * 1024 : 0;
 
   try {
     const controller = new AbortController();
@@ -313,7 +315,44 @@ app.post('/api/fetch-asset', async (req: Request, res: Response) => {
     clearTimeout(timeout);
 
     const contentType = response.headers.get('content-type') || 'application/octet-stream';
+    const contentLengthHeader = response.headers.get('content-length');
+
+    // If Content-Length header is present and exceeds max threshold, abort reading body
+    if (maxBytes > 0 && contentLengthHeader) {
+      const declaredBytes = parseInt(contentLengthHeader, 10);
+      if (!isNaN(declaredBytes) && declaredBytes > maxBytes) {
+        res.json({
+          url,
+          status: response.status,
+          contentType,
+          sizeBytes: declaredBytes,
+          skipped: true,
+          skipReason: `Exceeds ${maxAssetSizeMB} MB size filter (${(declaredBytes / (1024 * 1024)).toFixed(1)} MB)`,
+          isText: false,
+          textContent: null,
+          base64: null,
+        });
+        return;
+      }
+    }
+
     const buffer = Buffer.from(await response.arrayBuffer());
+
+    // If buffer length exceeds threshold
+    if (maxBytes > 0 && buffer.byteLength > maxBytes) {
+      res.json({
+        url,
+        status: response.status,
+        contentType,
+        sizeBytes: buffer.byteLength,
+        skipped: true,
+        skipReason: `Exceeds ${maxAssetSizeMB} MB size filter (${(buffer.byteLength / (1024 * 1024)).toFixed(1)} MB)`,
+        isText: false,
+        textContent: null,
+        base64: null,
+      });
+      return;
+    }
 
     const isText =
       contentType.includes('text') ||
@@ -327,6 +366,7 @@ app.post('/api/fetch-asset', async (req: Request, res: Response) => {
       status: response.status,
       contentType,
       sizeBytes: buffer.byteLength,
+      skipped: false,
       isText,
       textContent: isText ? buffer.toString('utf8') : null,
       base64: buffer.toString('base64'),

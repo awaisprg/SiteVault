@@ -19,6 +19,7 @@ import {
   Image as ImageIcon,
   FileCode,
   Package,
+  Filter,
 } from 'lucide-react';
 
 interface CrawlFormProps {
@@ -273,70 +274,99 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
               </div>
             </div>
 
-            {/* QUICK EXPORT SETTING BAR */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-zinc-800/80">
-              <div className="flex items-center gap-2 text-xs">
-                <Package className="w-4 h-4 text-blue-400 shrink-0" />
-                <span className="font-semibold text-zinc-300">Quick Export:</span>
-                <span className="text-zinc-500 text-[11px] hidden sm:inline">
-                  {exportBundle === 'full'
-                    ? 'Full site archive with all pages, styling & media'
-                    : exportBundle === 'images-only'
-                    ? 'Images-only bundle + local visual gallery'
-                    : 'Code-only bundle with HTML, CSS & JS (no media)'}
-                </span>
+            {/* QUICK SETTINGS: EXPORT BUNDLE & ASSET SIZE FILTER */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-zinc-800/80">
+              {/* Left: Quick Export Bundle */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 text-xs text-zinc-300 font-semibold shrink-0">
+                  <Package className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span>Bundle:</span>
+                </div>
+                <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-1 shrink-0 text-xs font-medium">
+                  <button
+                    type="button"
+                    disabled={isCrawling || isPaused}
+                    onClick={() => handleSelectExportBundle('full')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      exportBundle === 'full'
+                        ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                    title="Archive all pages, CSS, JS, images, and fonts"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5" />
+                    <span>Full Site</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCrawling || isPaused}
+                    onClick={() => handleSelectExportBundle('images-only')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      exportBundle === 'images-only'
+                        ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                    title="Extract all photos, graphics, and generate an image gallery"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Images Only</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCrawling || isPaused}
+                    onClick={() => handleSelectExportBundle('code-only')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      exportBundle === 'code-only'
+                        ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                    title="Fast code package: HTML structure, CSS stylesheets, and JS scripts"
+                  >
+                    <FileCode className="w-3.5 h-3.5" />
+                    <span>Code Only</span>
+                  </button>
+                </div>
               </div>
 
-              {/* Bundle Selector Buttons */}
-              <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-1 shrink-0 text-xs font-medium">
-                <button
-                  type="button"
-                  disabled={isCrawling || isPaused}
-                  onClick={() => handleSelectExportBundle('full')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                    exportBundle === 'full'
-                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                  title="Archive all pages, CSS, JS, images, and fonts"
+              {/* Right: Asset Size Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center gap-1.5 text-xs text-zinc-300 font-semibold shrink-0"
+                  title="Exclude assets (like videos or large images) exceeding megabyte threshold to speed up crawling"
                 >
-                  <FolderArchive className="w-3.5 h-3.5" />
-                  <span>Full Site</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isCrawling || isPaused}
-                  onClick={() => handleSelectExportBundle('images-only')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                    exportBundle === 'images-only'
-                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                  title="Extract all photos, graphics, and generate an image gallery"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Images Only</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isCrawling || isPaused}
-                  onClick={() => handleSelectExportBundle('code-only')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                    exportBundle === 'code-only'
-                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                  title="Fast code package: HTML structure, CSS stylesheets, and JS scripts"
-                >
-                  <FileCode className="w-3.5 h-3.5" />
-                  <span>Code Only</span>
-                </button>
+                  <Filter className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span>Size Filter:</span>
+                </div>
+                <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-1 shrink-0 text-xs font-medium">
+                  {[
+                    { label: 'Off', val: 0, title: 'Download all assets without size limit' },
+                    { label: '2 MB', val: 2, title: 'Exclude assets > 2 MB' },
+                    { label: '5 MB', val: 5, title: 'Exclude assets > 5 MB' },
+                    { label: '10 MB', val: 10, title: 'Exclude assets > 10 MB (Recommended)' },
+                    { label: '25 MB', val: 25, title: 'Exclude assets > 25 MB' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      disabled={isCrawling || isPaused}
+                      onClick={() => onConfigChange({ ...config, maxAssetSizeMB: opt.val })}
+                      className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                        (config.maxAssetSizeMB ?? 0) === opt.val
+                          ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title={opt.title}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             {/* Optional Settings Drawer */}
             {showAdvanced && (
-              <div className="pt-3 border-t border-zinc-800 bg-zinc-950/80 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs animate-in fade-in">
+              <div className="pt-3 border-t border-zinc-800 bg-zinc-950/80 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs animate-in fade-in">
                 <div>
                   <span className="font-semibold text-zinc-200 block mb-1">Max Subpage Limit</span>
                   <div className="flex items-center gap-1.5">
@@ -378,8 +408,42 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                 </div>
 
                 <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-zinc-200">Asset Size Filter</span>
+                    <span className="text-[11px] font-mono text-blue-400">
+                      {config.maxAssetSizeMB && config.maxAssetSizeMB > 0 ? `≤ ${config.maxAssetSizeMB} MB` : 'No Limit'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { label: 'Off', val: 0 },
+                      { label: '2M', val: 2 },
+                      { label: '5M', val: 5 },
+                      { label: '10M', val: 10 },
+                      { label: '25M', val: 25 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        onClick={() => onConfigChange({ ...config, maxAssetSizeMB: opt.val })}
+                        className={`flex-1 py-1 rounded-md font-mono text-center transition-colors ${
+                          (config.maxAssetSizeMB ?? 0) === opt.val
+                            ? 'bg-blue-600 text-white font-bold'
+                            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[10px] text-zinc-500 mt-1 block">
+                    Skips heavy files (large videos/images) to speed up crawling.
+                  </span>
+                </div>
+
+                <div>
                   <span className="font-semibold text-zinc-200 block mb-1">Individual Asset Overrides</span>
-                  <div className="flex items-center gap-3 text-zinc-300">
+                  <div className="flex items-center gap-3 text-zinc-300 pt-1">
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
@@ -642,6 +706,36 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
               <FileCode className="w-3.5 h-3.5" />
               <span>Code</span>
             </button>
+          </div>
+
+          {/* Size Filter Selector */}
+          <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-0.5 shrink-0 text-xs font-medium">
+            <div className="pl-2 pr-1 text-[11px] text-zinc-500 flex items-center gap-1 select-none" title="Asset size filter">
+              <Filter className="w-3 h-3 text-blue-400" />
+              <span className="hidden xl:inline">Max:</span>
+            </div>
+            {[
+              { label: 'All', val: 0, title: 'No asset size limit' },
+              { label: '2M', val: 2, title: 'Max 2 MB per asset' },
+              { label: '5M', val: 5, title: 'Max 5 MB per asset' },
+              { label: '10M', val: 10, title: 'Max 10 MB per asset' },
+              { label: '25M', val: 25, title: 'Max 25 MB per asset' },
+            ].map((opt) => (
+              <button
+                key={opt.val}
+                type="button"
+                disabled={isCrawling || isPaused}
+                onClick={() => onConfigChange({ ...config, maxAssetSizeMB: opt.val })}
+                title={opt.title}
+                className={`px-2 py-1.5 rounded-lg transition-colors cursor-pointer text-xs ${
+                  (config.maxAssetSizeMB ?? 0) === opt.val
+                    ? 'bg-zinc-800 text-blue-400 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
           {/* Scope Selector */}

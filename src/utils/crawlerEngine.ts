@@ -284,7 +284,10 @@ export class CrawlerEngine {
             const resp = await fetch('/api/fetch-asset', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: asset.originalUrl }),
+              body: JSON.stringify({
+                url: asset.originalUrl,
+                maxAssetSizeMB: this.config.maxAssetSizeMB,
+              }),
             });
 
             if (resp.ok) {
@@ -293,6 +296,17 @@ export class CrawlerEngine {
               asset.mimeType = data.contentType || '';
               asset.sizeBytes = data.sizeBytes || 0;
               asset.isText = data.isText || false;
+
+              if (data.skipped) {
+                asset.skipped = true;
+                asset.skipReason = data.skipReason;
+                this.addLog(
+                  'info',
+                  `Filtered out asset exceeding ${this.config.maxAssetSizeMB} MB limit: ${asset.relativePath} (${formatBytes(asset.sizeBytes)})`
+                );
+                return;
+              }
+
               asset.textContent = data.textContent || undefined;
               asset.base64Data = data.base64 || undefined;
 
