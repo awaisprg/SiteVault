@@ -1,0 +1,15 @@
+# Render.com Blueprint Specification for SiteVault
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: sitevault
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production

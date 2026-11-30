@@ -1,4 +1,8 @@
+import 'dotenv/config';
 import express, { Request, Response } from 'express';
+import fs from 'fs';
+import dns from 'dns/promises';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as cheerio from 'cheerio';
@@ -9,11 +13,68 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'broadcasthost',
+  'ip6-localhost',
+  'ip6-loopback',
+]);
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '');
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    const lower = clean.toLowerCase();
+    return (
+      lower === '::' ||
+      lower === '::1' ||
+      lower.startsWith('fc') ||
+      lower.startsWith('fd') ||
+      lower.startsWith('fe80:')
+    );
+  }
+  return false;
+}
+
+async function validatePublicTargetUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Invalid URL protocol. Only HTTP and HTTPS are supported.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (BLOCKED_HOSTNAMES.has(hostname) || isPrivateOrReservedIp(hostname)) {
+    throw new Error('Target host is not allowed.');
+  }
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error('Target resolves to a restricted network address.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('restricted')) {
+      throw err;
+    }
+  }
+  return parsed;
+}
 
 // Health Check
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -29,11 +90,7 @@ app.get('/api/proxy', async (req: Request, res: Response) => {
   }
 
   try {
-    const parsed = new URL(targetUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
-      res.status(400).json({ error: 'Invalid URL protocol. Only HTTP and HTTPS are supported.' });
-      return;
-    }
+    const parsed = await validatePublicTargetUrl(targetUrl);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -86,7 +143,7 @@ app.post('/api/crawl-page', async (req: Request, res: Response) => {
   }
 
   try {
-    const pageUrlObj = new URL(url);
+    const pageUrlObj = await validatePublicTargetUrl(url);
     const domainToMatch = rootDomain || pageUrlObj.hostname;
 
     const controller = new AbortController();
@@ -299,6 +356,7 @@ app.post('/api/fetch-asset', async (req: Request, res: Response) => {
   const maxBytes = maxAssetSizeMB && Number(maxAssetSizeMB) > 0 ? Number(maxAssetSizeMB) * 1024 * 1024 : 0;
 
   try {
+    await validatePublicTargetUrl(url);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
 
@@ -389,7 +447,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API endpoint not found' });
+    });
+
     const distPath = path.resolve(__dirname, 'dist');
+    if (!fs.existsSync(path.join(distPath, 'index.html'))) {
+      console.warn(`[SiteVault] Warning: Production build not found at ${distPath}. Run "npm run build" first.`);
+    }
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));
