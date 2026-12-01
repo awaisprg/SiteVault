@@ -1,6 +1,6 @@
 import React from 'react';
 import { StudioTab } from '../types/crawler';
-import { Download, Eye, FolderArchive, Code, Globe, Plus } from 'lucide-react';
+import { Download, Eye, FolderArchive, Code, Globe, Plus, Tags } from 'lucide-react';
 
 interface HeaderProps {
   activeTab: StudioTab;
@@ -54,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
           <button
             onClick={() => onTabChange('assets')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'assets'
                 ? 'bg-zinc-800 text-blue-400 font-semibold shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -64,8 +64,19 @@ export const Header: React.FC<HeaderProps> = ({
             <span>Files & Assets</span>
           </button>
           <button
+            onClick={() => onTabChange('seo')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'seo'
+                ? 'bg-zinc-800 text-blue-400 font-semibold shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Tags className="w-3.5 h-3.5" />
+            <span>Meta & SEO</span>
+          </button>
+          <button
             onClick={() => onTabChange('code')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'code' || activeTab === 'logs' || activeTab === 'structure'
                 ? 'bg-zinc-800 text-blue-400 font-semibold shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'

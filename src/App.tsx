@@ -6,13 +6,16 @@ import {
   CrawlStats,
   CrawlStatus,
   LogEntry,
+  MetaInjectionConfig,
   StudioTab,
 } from './types/crawler';
 import { CrawlerEngine } from './utils/crawlerEngine';
+import { createDefaultMetaConfig, extractMetaFromHtml } from './utils/metaInjector';
 import { Header } from './components/Header';
 import { CrawlForm } from './components/CrawlForm';
 import { PreviewPanel } from './components/PreviewPanel';
 import { AssetInspector } from './components/AssetInspector';
+import { MetaInjectorPanel } from './components/MetaInjectorPanel';
 import { CodeViewer } from './components/CodeViewer';
 import { StructureGraph } from './components/StructureGraph';
 import { CrawlLogPanel } from './components/CrawlLogPanel';
@@ -22,7 +25,6 @@ export default function App() {
   const [config, setConfig] = useState<CrawlConfig>({
     rootUrl: '',
     maxDepth: 2,
-    maxPages: 15,
     includeImages: true,
     includeStyles: true,
     includeScripts: true,
@@ -54,6 +56,7 @@ export default function App() {
 
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState(0);
+  const [metaConfig, setMetaConfig] = useState<MetaInjectionConfig>(() => createDefaultMetaConfig());
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   const engineRef = useRef<CrawlerEngine | null>(null);
@@ -68,6 +71,7 @@ export default function App() {
   const handleStartCrawl = useCallback(async () => {
     if (!config.rootUrl) return;
 
+    engineRef.current?.dispose();
     const engine = new CrawlerEngine(config);
     engineRef.current = engine;
 
@@ -79,8 +83,8 @@ export default function App() {
       setAssets([...engine.getAssets()]);
       setLogs([...engine.getLogs()]);
 
-      if (currentPages.length > 0 && !selectedPageId) {
-        setSelectedPageId(currentPages[0].id);
+      if (currentPages.length > 0) {
+        setSelectedPageId((prev) => prev || currentPages[0].id);
       }
     };
 
@@ -90,17 +94,29 @@ export default function App() {
       }
     };
 
+    setSelectedPageId('');
+    const freshMeta = createDefaultMetaConfig();
+    setMetaConfig(freshMeta);
+    engine.setMetaConfig(freshMeta);
+
     setStatus('crawling');
     showToast('info', `Connecting to ${config.rootUrl}...`);
 
     await engine.start();
 
+    const capturedPages = engine.getPages();
+    if (capturedPages.length > 0) {
+      const extracted = extractMetaFromHtml(capturedPages[0].rawHtml, capturedPages[0].url || config.rootUrl);
+      setMetaConfig(extracted);
+      engine.setMetaConfig(extracted);
+    }
+
     if (engine.getStatus() === 'completed') {
-      showToast('success', `Website downloaded! ${engine.getPages().length} pages captured.`);
+      showToast('success', `Website downloaded! ${capturedPages.length} pages captured.`);
       setShowHeroMode(false);
       setActiveTab('preview');
     }
-  }, [config, selectedPageId, showToast]);
+  }, [config, showToast]);
 
   const handlePauseCrawl = useCallback(() => {
     engineRef.current?.pause();
@@ -151,7 +167,12 @@ export default function App() {
       document.body.removeChild(link);
       URL.revokeObjectURL(blobUrl);
 
-      showToast('success', `Downloaded "${downloadName}" successfully!`);
+      showToast(
+        'success',
+        metaConfig.enabled
+          ? `Downloaded "${downloadName}" with custom Meta & SEO tags!`
+          : `Downloaded "${downloadName}" successfully!`
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast('error', `Failed to export ZIP: ${msg}`);
@@ -159,7 +180,12 @@ export default function App() {
       setIsExportingZip(false);
       setZipProgress(0);
     }
-  }, [config.rootUrl, pages.length, showToast]);
+  }, [config.rootUrl, metaConfig.enabled, pages.length, showToast]);
+
+  const handleMetaConfigChange = useCallback((next: MetaInjectionConfig) => {
+    setMetaConfig(next);
+    engineRef.current?.setMetaConfig(next);
+  }, []);
 
   const handleOpenCodeViewer = useCallback((filePath: string) => {
     setCodeViewerPath(filePath);
@@ -212,6 +238,10 @@ export default function App() {
                 setShowHeroMode(false);
                 setActiveTab('preview');
               }}
+              onOpenMetaInjector={() => {
+                setShowHeroMode(false);
+                setActiveTab('seo');
+              }}
             />
           </div>
         ) : (
@@ -239,6 +269,7 @@ export default function App() {
               {activeTab === 'preview' && (
                 <PreviewPanel
                   pages={pages}
+                  assets={assets}
                   selectedPageId={selectedPageId || pages[0]?.id}
                   onSelectPage={setSelectedPageId}
                   onExportZip={handleExportZip}
@@ -251,6 +282,20 @@ export default function App() {
                   pages={pages}
                   assets={assets}
                   onOpenCodeViewer={handleOpenCodeViewer}
+                />
+              )}
+
+              {/* Dynamic Meta-Tag & SEO Injector */}
+              {activeTab === 'seo' && (
+                <MetaInjectorPanel
+                  pages={pages}
+                  rootUrl={config.rootUrl}
+                  metaConfig={metaConfig}
+                  onMetaConfigChange={handleMetaConfigChange}
+                  onExportZip={handleExportZip}
+                  onInspectCode={handleOpenCodeViewer}
+                  isExportingZip={isExportingZip}
+                  zipProgress={zipProgress}
                 />
               )}
 

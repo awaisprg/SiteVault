@@ -20,6 +20,7 @@ import {
   FileCode,
   Package,
   Filter,
+  Tags,
 } from 'lucide-react';
 
 interface CrawlFormProps {
@@ -36,6 +37,7 @@ interface CrawlFormProps {
   isExportingZip?: boolean;
   isHero?: boolean;
   onViewPreview?: () => void;
+  onOpenMetaInjector?: () => void;
 }
 
 export const CrawlForm: React.FC<CrawlFormProps> = ({
@@ -52,6 +54,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
   isExportingZip,
   isHero = false,
   onViewPreview,
+  onOpenMetaInjector,
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const isCrawling = status === 'crawling';
@@ -71,11 +74,11 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
 
   const handleSelectPresetMode = (mode: 'single' | 'website' | 'deep') => {
     if (mode === 'single') {
-      onConfigChange({ ...config, maxDepth: 1, maxPages: 1 });
+      onConfigChange({ ...config, maxDepth: 1 });
     } else if (mode === 'website') {
-      onConfigChange({ ...config, maxDepth: 2, maxPages: 15 });
+      onConfigChange({ ...config, maxDepth: 2 });
     } else {
-      onConfigChange({ ...config, maxDepth: 3, maxPages: 35 });
+      onConfigChange({ ...config, maxDepth: 3 });
     }
   };
 
@@ -113,7 +116,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
   const currentMode =
     config.maxDepth === 1
       ? 'single'
-      : config.maxDepth === 2 && config.maxPages <= 20
+      : config.maxDepth === 2
       ? 'website'
       : 'deep';
 
@@ -130,7 +133,10 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
     ? parseFloat((stats.pagesCrawled / elapsedSec).toFixed(1))
     : 0;
 
-  const targetPages = Math.min(Math.max(stats.pagesDiscovered, 1), config.maxPages);
+  const targetPages =
+    config.maxPages && config.maxPages > 0
+      ? Math.min(Math.max(stats.pagesDiscovered, 1), config.maxPages)
+      : Math.max(stats.pagesDiscovered, 1);
   const progressPercent = Math.min(100, Math.round((stats.pagesCrawled / targetPages) * 100));
 
   // --- HERO CENTERED VIEW (High Visibility in Center of Screen) ---
@@ -366,26 +372,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
 
             {/* Optional Settings Drawer */}
             {showAdvanced && (
-              <div className="pt-3 border-t border-zinc-800 bg-zinc-950/80 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs animate-in fade-in">
-                <div>
-                  <span className="font-semibold text-zinc-200 block mb-1">Max Subpage Limit</span>
-                  <div className="flex items-center gap-1.5">
-                    {[1, 5, 15, 30, 60].map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() => onConfigChange({ ...config, maxPages: num })}
-                        className={`flex-1 py-1 rounded-md font-mono text-center transition-colors ${
-                          config.maxPages === num
-                            ? 'bg-blue-600 text-white font-bold'
-                            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        {num}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <div className="pt-3 border-t border-zinc-800 bg-zinc-950/80 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs animate-in fade-in">
 
                 <div>
                   <span className="font-semibold text-zinc-200 block mb-1">Crawl Depth</span>
@@ -595,7 +582,7 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   {onViewPreview && (
                     <button
                       type="button"
@@ -604,6 +591,16 @@ export const CrawlForm: React.FC<CrawlFormProps> = ({
                     >
                       <span>Open Preview</span>
                       <ArrowRight className="w-3.5 h-3.5 text-blue-400" />
+                    </button>
+                  )}
+                  {onOpenMetaInjector && (
+                    <button
+                      type="button"
+                      onClick={onOpenMetaInjector}
+                      className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white font-semibold text-xs rounded-xl transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Tags className="w-3.5 h-3.5 text-blue-400" />
+                      <span>Meta &amp; SEO</span>
                     </button>
                   )}
                   {onExportZip && (

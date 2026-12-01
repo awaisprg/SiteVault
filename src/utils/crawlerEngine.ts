@@ -6,13 +6,16 @@ import {
   CrawlStats,
   CrawlStatus,
   LogEntry,
+  MetaInjectionConfig,
 } from '../types/crawler';
+import { extractCssDependencies, rewriteCssUrls } from './cssHelper';
+import { rewriteHtmlLinks } from './htmlRewriter';
+import { injectMetaTagsIntoHtml, shouldInjectOnPage } from './metaInjector';
 import {
   formatBytes,
   getAssetCategory,
   getAssetRelativePath,
   getPageRelativePath,
-  rewriteHtmlLinks,
 } from './urlHelper';
 
 export class CrawlerEngine {
@@ -33,13 +36,21 @@ export class CrawlerEngine {
 
   private cancelRequested = false;
   private pauseRequested = false;
+  private metaConfig: MetaInjectionConfig | null = null;
 
-  // Listeners
   public onUpdate?: () => void;
   public onLog?: (log: LogEntry) => void;
 
   constructor(config: CrawlConfig) {
     this.config = config;
+  }
+
+  public setMetaConfig(metaConfig: MetaInjectionConfig | null): void {
+    this.metaConfig = metaConfig;
+    if (this.pages.size > 0) {
+      this.rewriteAllLinks();
+      this.onUpdate?.();
+    }
   }
 
   public getStatus(): CrawlStatus {
@@ -76,9 +87,19 @@ export class CrawlerEngine {
     this.onUpdate?.();
   }
 
+  public dispose(): void {
+    for (const asset of this.assets.values()) {
+      if (asset.blobUrl) {
+        URL.revokeObjectURL(asset.blobUrl);
+        asset.blobUrl = undefined;
+      }
+    }
+  }
+
   public async start(): Promise<void> {
     if (this.status === 'crawling') return;
 
+    this.dispose();
     this.status = 'crawling';
     this.cancelRequested = false;
     this.pauseRequested = false;
@@ -96,17 +117,26 @@ export class CrawlerEngine {
       currentAction: `Initializing crawl for ${this.config.rootUrl}`,
     };
 
-    this.addLog('info', `Starting deep crawl on ${this.config.rootUrl} (Max depth: ${this.config.maxDepth}, Max pages: ${this.config.maxPages})`);
+    const pageLimitLabel =
+      this.config.maxPages && this.config.maxPages > 0
+        ? `Max pages: ${this.config.maxPages}`
+        : 'Unlimited subpages';
+    this.addLog(
+      'info',
+      `Starting deep crawl on ${this.config.rootUrl} (Max depth: ${this.config.maxDepth}, ${pageLimitLabel})`
+    );
 
     const queue: Array<{ url: string; depth: number }> = [
       { url: this.config.rootUrl, depth: 1 },
     ];
+    const queuedUrls = new Set<string>([this.config.rootUrl]);
     const visited = new Set<string>();
+    const usedPagePaths = new Set<string>();
 
     let rootDomain = '';
     try {
       rootDomain = new URL(this.config.rootUrl).hostname;
-    } catch (e) {
+    } catch {
       this.status = 'error';
       this.addLog('error', `Invalid target root URL: ${this.config.rootUrl}`);
       return;
@@ -124,7 +154,7 @@ export class CrawlerEngine {
           this.status = 'crawling';
         }
 
-        if (this.pages.size >= this.config.maxPages) {
+        if (this.config.maxPages && this.config.maxPages > 0 && this.pages.size >= this.config.maxPages) {
           this.addLog('info', `Reached configured maximum limit of ${this.config.maxPages} pages`);
           break;
         }
@@ -139,7 +169,6 @@ export class CrawlerEngine {
         this.stats.currentAction = `Fetching [D${item.depth}] ${currentUrl}`;
         this.onUpdate?.();
 
-        // Crawl the page via backend
         try {
           const resp = await fetch('/api/crawl-page', {
             method: 'POST',
@@ -166,59 +195,87 @@ export class CrawlerEngine {
             continue;
           }
 
-          const relativePath = getPageRelativePath(currentUrl, this.config.rootUrl);
+          const finalUrl = data.url || currentUrl;
+          // If redirect landed on an already-captured finalUrl, skip duplicate page
+          if (finalUrl !== currentUrl && visited.has(finalUrl) && this.pages.has(finalUrl)) {
+            continue;
+          }
+          visited.add(finalUrl);
+
+          let relativePath = getPageRelativePath(finalUrl, this.config.rootUrl);
+          if (usedPagePaths.has(relativePath)) {
+            const extIdx = relativePath.lastIndexOf('.html');
+            const stem = extIdx !== -1 ? relativePath.slice(0, extIdx) : relativePath;
+            let suffix = 2;
+            while (usedPagePaths.has(`${stem}_${suffix}.html`)) suffix++;
+            relativePath = `${stem}_${suffix}.html`;
+          }
+          usedPagePaths.add(relativePath);
 
           const page: CrawledPage = {
             id: Math.random().toString(36).substring(2, 9),
-            url: data.url || currentUrl,
+            url: finalUrl,
+            requestedUrl: currentUrl !== finalUrl ? currentUrl : undefined,
             title: data.title || 'Untitled Page',
             relativePath,
             depth: item.depth,
             status: data.status,
             sizeBytes: data.sizeBytes,
             rawHtml: data.rawHtml,
-            rewrittenHtml: data.rawHtml, // will rewrite after collecting all maps
+            rewrittenHtml: data.rawHtml,
             subpagesDiscovered: data.subpages || [],
             assetsLinked: (data.assets || []).map((a: { url: string }) => a.url),
           };
 
-          this.pages.set(currentUrl, page);
+          this.pages.set(finalUrl, page);
           this.stats.pagesCrawled = this.pages.size;
           this.stats.totalBytes += data.sizeBytes;
 
           const elapsedSec = (Date.now() - this.stats.startTime) / 1000;
-          this.stats.pagesPerSecond = elapsedSec > 0 ? parseFloat((this.stats.pagesCrawled / elapsedSec).toFixed(1)) : 0;
+          this.stats.pagesPerSecond =
+            elapsedSec > 0 ? parseFloat((this.stats.pagesCrawled / elapsedSec).toFixed(1)) : 0;
 
-          this.addLog('success', `Captured [Depth ${item.depth}] ${page.title} (${formatBytes(data.sizeBytes)})`, page.relativePath);
+          this.addLog(
+            'success',
+            `Captured [Depth ${item.depth}] ${page.title} (${formatBytes(data.sizeBytes)})`,
+            page.relativePath
+          );
 
-          // Queue new subpages if within max depth
+          // Warn cleanly if entry page looks like an empty JS-only SPA shell
+          if (this.pages.size === 1) {
+            const textOnly = data.rawHtml
+              .replace(/<script[\s\S]*?<\/script>/gi, '')
+              .replace(/<style[\s\S]*?<\/style>/gi, '')
+              .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (textOnly.length < 100 && /<script\b/i.test(data.rawHtml)) {
+              this.addLog(
+                'warn',
+                'Entry page appears client-side JS rendered (minimal static HTML). Preview and local HTTP serving ("npx serve .") are recommended for dynamic content.'
+              );
+            }
+          }
+
           if (item.depth < this.config.maxDepth) {
+            const maxQueuedBudget =
+              this.config.maxPages && this.config.maxPages > 0
+                ? Math.max(this.config.maxPages * 4, 40)
+                : Number.POSITIVE_INFINITY;
             for (const sub of page.subpagesDiscovered) {
-              if (!visited.has(sub) && !queue.some((q) => q.url === sub)) {
+              if (this.pages.size + queue.length >= maxQueuedBudget) break;
+              if (!visited.has(sub) && !queuedUrls.has(sub)) {
+                queuedUrls.add(sub);
                 queue.push({ url: sub, depth: item.depth + 1 });
                 this.stats.pagesDiscovered++;
               }
             }
           }
 
-          // Register discovered assets
           if (Array.isArray(data.assets)) {
             for (const ast of data.assets) {
-              if (!this.assets.has(ast.url)) {
-                const category = ast.category || getAssetCategory(ast.url);
-                const relPath = getAssetRelativePath(ast.url, category);
-                this.assets.set(ast.url, {
-                  id: Math.random().toString(36).substring(2, 9),
-                  originalUrl: ast.url,
-                  relativePath: relPath,
-                  category,
-                  mimeType: '',
-                  sizeBytes: 0,
-                  status: 0,
-                  isText: ['css', 'js', 'html'].includes(category),
-                });
-                this.stats.assetsDiscovered = this.assets.size;
-              }
+              this.enqueueAsset(ast.url, ast.category || getAssetCategory(ast.url));
             }
           }
 
@@ -229,21 +286,25 @@ export class CrawlerEngine {
         }
       }
 
-      // Step 2: Download all assets in batches
+      // Step 2: Download all assets recursively (including CSS @import, fonts, and CSS url(...) sub-resources)
       if (!this.cancelRequested && this.assets.size > 0) {
-        this.addLog('info', `Downloading ${this.assets.size} linked stylesheets, scripts, images & fonts...`);
+        this.addLog(
+          'info',
+          `Downloading ${this.assets.size} linked stylesheets, scripts, images & fonts (plus CSS sub-resources)...`
+        );
         await this.downloadAssets();
       }
 
-      // Step 3: Rewrite HTML and CSS links for 100% offline local viewing
+      // Step 3: Rewrite CSS sub-resources and HTML links for 100% offline local viewing
       if (!this.cancelRequested && this.pages.size > 0) {
-        this.addLog('info', 'Rewriting internal links and asset paths for offline navigation...');
+        this.addLog('info', 'Rewriting CSS asset references and HTML paths for offline parity...');
         this.rewriteAllLinks();
       }
 
       this.stats.endTime = Date.now();
       const totalElapsed = Math.max(0.1, (this.stats.endTime - this.stats.startTime) / 1000);
       this.stats.pagesPerSecond = parseFloat((this.stats.pagesCrawled / totalElapsed).toFixed(1));
+
       if (this.cancelRequested) {
         this.status = 'cancelled';
         this.stats.currentAction = 'Crawl cancelled by user';
@@ -265,21 +326,43 @@ export class CrawlerEngine {
     }
   }
 
+  private enqueueAsset(url: string, category: CrawledAsset['category']): CrawledAsset | null {
+    if (!url || this.assets.has(url)) return null;
+    const relPath = getAssetRelativePath(url, category);
+    const asset: CrawledAsset = {
+      id: Math.random().toString(36).substring(2, 9),
+      originalUrl: url,
+      relativePath: relPath,
+      category,
+      mimeType: '',
+      sizeBytes: 0,
+      status: 0,
+      isText: ['css', 'js', 'html'].includes(category),
+    };
+    this.assets.set(url, asset);
+    this.stats.assetsDiscovered = this.assets.size;
+    return asset;
+  }
+
   private async downloadAssets(): Promise<void> {
-    const assetList = Array.from(this.assets.values());
-    const concurrency = 4;
+    const queue = Array.from(this.assets.values());
+    const cssSubDepthMap = new Map<string, number>();
+    for (const a of queue) {
+      cssSubDepthMap.set(a.originalUrl, 0);
+    }
+
+    const concurrency = 5;
     let completed = 0;
+    const maxTotalCssDiscovered = 400;
+    let cssDiscoveredCount = 0;
 
-    for (let i = 0; i < assetList.length; i += concurrency) {
-      if (this.cancelRequested) break;
-
-      const chunk = assetList.slice(i, i + concurrency);
+    while (queue.length > 0 && !this.cancelRequested) {
+      const chunk = queue.splice(0, concurrency);
       await Promise.all(
         chunk.map(async (asset) => {
           if (this.cancelRequested) return;
           try {
             this.stats.currentAction = `Downloading asset: ${asset.relativePath}`;
-            this.onUpdate?.();
 
             const resp = await fetch('/api/fetch-asset', {
               method: 'POST',
@@ -290,45 +373,88 @@ export class CrawlerEngine {
               }),
             });
 
-            if (resp.ok) {
-              const data = await resp.json();
-              asset.status = data.status || 200;
-              asset.mimeType = data.contentType || '';
-              asset.sizeBytes = data.sizeBytes || 0;
-              asset.isText = data.isText || false;
-
-              if (data.skipped) {
-                asset.skipped = true;
-                asset.skipReason = data.skipReason;
-                this.addLog(
-                  'info',
-                  `Filtered out asset exceeding ${this.config.maxAssetSizeMB} MB limit: ${asset.relativePath} (${formatBytes(asset.sizeBytes)})`
-                );
-                return;
-              }
-
-              asset.textContent = data.textContent || undefined;
-              asset.base64Data = data.base64 || undefined;
-
-              // Generate a client-side Blob URL for fast live preview
-              if (data.base64) {
-                const byteCharacters = atob(data.base64);
-                const byteNumbers = new Array(byteCharacters.length);
-                for (let j = 0; j < byteCharacters.length; j++) {
-                  byteNumbers[j] = byteCharacters.charCodeAt(j);
-                }
-                const byteArray = new Uint8Array(byteNumbers);
-                const blob = new Blob([byteArray], { type: asset.mimeType || 'application/octet-stream' });
-                asset.blobUrl = URL.createObjectURL(blob);
-              }
-
-              this.stats.totalBytes += asset.sizeBytes;
-              this.stats.assetsDownloaded++;
-              completed++;
-            } else {
+            if (!resp.ok) {
               asset.status = resp.status;
+              return;
             }
-          } catch (e: unknown) {
+
+            const data = await resp.json();
+            asset.status = data.status || 200;
+            asset.finalUrl = data.finalUrl || asset.originalUrl;
+            asset.mimeType = data.contentType || '';
+            asset.sizeBytes = data.sizeBytes || 0;
+            asset.isText = Boolean(data.isText);
+
+            if (data.skipped) {
+              asset.skipped = true;
+              asset.skipReason = data.skipReason;
+              this.addLog(
+                'info',
+                `Filtered out asset: ${asset.relativePath} (${data.skipReason || formatBytes(asset.sizeBytes)})`
+              );
+              return;
+            }
+
+            // Refine category & file extension using authoritative MIME type (e.g. Google Fonts /css2 -> .css)
+            const refinedCat = getAssetCategory(asset.finalUrl || asset.originalUrl, asset.mimeType);
+            if (
+              refinedCat !== 'other' &&
+              refinedCat !== 'html' &&
+              (asset.category === 'other' || refinedCat !== asset.category)
+            ) {
+              asset.category = refinedCat;
+              asset.relativePath = getAssetRelativePath(asset.originalUrl, refinedCat, asset.mimeType);
+            } else if (!/\.[a-z0-9]{1,6}$/i.test(asset.relativePath) || asset.relativePath.endsWith('.bin')) {
+              asset.relativePath = getAssetRelativePath(asset.originalUrl, asset.category, asset.mimeType);
+            }
+
+            asset.rawTextContent = data.textContent !== null && data.textContent !== undefined ? data.textContent : undefined;
+            asset.textContent = data.textContent !== null && data.textContent !== undefined ? data.textContent : undefined;
+            asset.base64Data = data.base64 !== null && data.base64 !== undefined ? data.base64 : undefined;
+
+            if (asset.base64Data) {
+              asset.blobUrl = this.createBlobUrlFromBase64(
+                asset.base64Data,
+                asset.mimeType || 'application/octet-stream'
+              );
+            } else if (asset.textContent !== undefined) {
+              asset.blobUrl = URL.createObjectURL(
+                new Blob([asset.textContent], { type: asset.mimeType || 'text/plain;charset=utf-8' })
+              );
+            }
+
+            this.stats.totalBytes += asset.sizeBytes;
+            this.stats.assetsDownloaded++;
+            completed++;
+
+            // Recursively parse downloaded CSS stylesheets for @import, @font-face fonts, and url(...) images/SVGs
+            const isCss =
+              asset.category === 'css' || asset.mimeType.toLowerCase().includes('text/css');
+            const currentDepth = cssSubDepthMap.get(asset.originalUrl) ?? 0;
+
+            if (isCss && asset.rawTextContent && currentDepth < 4) {
+              const cssDeps = extractCssDependencies(
+                asset.rawTextContent,
+                asset.finalUrl || asset.originalUrl
+              );
+              for (const dep of cssDeps) {
+                if (cssDiscoveredCount >= maxTotalCssDiscovered) break;
+                const allowed =
+                  (dep.category === 'css' && this.config.includeStyles) ||
+                  (dep.category === 'font' && this.config.includeFonts) ||
+                  (dep.category === 'image' && this.config.includeImages) ||
+                  (dep.category === 'other' && this.config.includeImages);
+                if (!allowed) continue;
+
+                const added = this.enqueueAsset(dep.url, dep.category);
+                if (added) {
+                  cssDiscoveredCount++;
+                  cssSubDepthMap.set(added.originalUrl, currentDepth + 1);
+                  queue.push(added);
+                }
+              }
+            }
+          } catch {
             asset.status = 500;
           }
         })
@@ -336,27 +462,83 @@ export class CrawlerEngine {
       this.onUpdate?.();
     }
 
-    this.addLog('success', `Downloaded ${completed} of ${assetList.length} assets`);
+    this.addLog(
+      'success',
+      `Downloaded ${completed} of ${this.assets.size} assets (${cssDiscoveredCount} discovered via CSS)`
+    );
+  }
+
+  private createBlobUrlFromBase64(base64: string, mimeType: string): string {
+    const byteCharacters = atob(base64);
+    const byteArray = new Uint8Array(byteCharacters.length);
+    for (let j = 0; j < byteCharacters.length; j++) {
+      byteArray[j] = byteCharacters.charCodeAt(j);
+    }
+    return URL.createObjectURL(new Blob([byteArray], { type: mimeType }));
   }
 
   private rewriteAllLinks(): void {
     const pageUrlMap = new Map<string, string>();
-    for (const [url, page] of this.pages.entries()) {
-      pageUrlMap.set(url, page.relativePath);
+    for (const page of this.pages.values()) {
+      pageUrlMap.set(page.url, page.relativePath);
+      if (page.requestedUrl) {
+        pageUrlMap.set(page.requestedUrl, page.relativePath);
+      }
     }
 
     const assetUrlMap = new Map<string, string>();
-    for (const [url, asset] of this.assets.entries()) {
-      assetUrlMap.set(url, asset.relativePath);
+    for (const asset of this.assets.values()) {
+      if (asset.skipped) continue;
+      if (asset.status >= 400 || asset.status === 0) continue;
+      if (asset.base64Data === undefined && asset.textContent === undefined) continue;
+
+      assetUrlMap.set(asset.originalUrl, asset.relativePath);
+      if (asset.finalUrl && asset.finalUrl !== asset.originalUrl) {
+        assetUrlMap.set(asset.finalUrl, asset.relativePath);
+      }
     }
 
+    // Step 1: Rewrite all CSS stylesheets first so their internal @import, font, and image urls become local relative paths
+    for (const asset of this.assets.values()) {
+      const isCss =
+        asset.category === 'css' || asset.mimeType.toLowerCase().includes('text/css');
+      if (isCss && asset.rawTextContent !== undefined) {
+        const rewrittenCss = rewriteCssUrls(
+          asset.rawTextContent,
+          asset.finalUrl || asset.originalUrl,
+          asset.relativePath,
+          assetUrlMap
+        );
+        asset.textContent = rewrittenCss;
+        if (asset.blobUrl) {
+          URL.revokeObjectURL(asset.blobUrl);
+        }
+        asset.blobUrl = URL.createObjectURL(
+          new Blob([rewrittenCss], { type: 'text/css;charset=utf-8' })
+        );
+      }
+    }
+
+    // Step 2: Rewrite all HTML pages using Cheerio and full URL resolution
+    let pageIndex = 0;
     for (const page of this.pages.values()) {
-      page.rewrittenHtml = rewriteHtmlLinks(
+      let html = rewriteHtmlLinks(
         page.rawHtml,
+        page.url,
         page.relativePath,
         pageUrlMap,
         assetUrlMap
       );
+
+      if (
+        this.metaConfig?.enabled &&
+        shouldInjectOnPage(this.metaConfig, page.id, page.relativePath, pageIndex === 0)
+      ) {
+        html = injectMetaTagsIntoHtml(html, this.metaConfig);
+      }
+
+      page.rewrittenHtml = html;
+      pageIndex++;
     }
   }
 
@@ -395,25 +577,29 @@ export class CrawlerEngine {
    */
   public async generateZip(onZipProgress?: (percent: number) => void): Promise<Blob> {
     const zip = new JSZip();
-
     const bundleType = this.config.quickExportBundle || 'full';
 
+    const writeAssetToZip = (asset: CrawledAsset) => {
+      if (asset.skipped) return;
+      if (asset.isText && asset.textContent !== undefined) {
+        zip.file(asset.relativePath, asset.textContent);
+      } else if (asset.base64Data) {
+        zip.file(asset.relativePath, asset.base64Data, { base64: true });
+      }
+    };
+
     if (bundleType === 'images-only') {
-      // 1. Add all images
       let imageCount = 0;
       const imageList: string[] = [];
       for (const asset of this.assets.values()) {
-        if (asset.category === 'image') {
-          if (asset.base64Data) {
-            zip.file(asset.relativePath, asset.base64Data, { base64: true });
-            imageList.push(asset.relativePath);
-            imageCount++;
-          }
+        if (asset.category === 'image' && !asset.skipped && (asset.base64Data || asset.textContent)) {
+          writeAssetToZip(asset);
+          imageList.push(asset.relativePath);
+          imageCount++;
         }
       }
 
-      // Add simple visual image gallery HTML
-      const galleryHtml = `<!DOCTYPE html>
+      let galleryHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -432,13 +618,18 @@ export class CrawlerEngine {
   <h1>Images-Only Bundle (${imageCount} images)</h1>
   <p>Source: ${this.config.rootUrl} &middot; Crawled: ${new Date().toLocaleDateString()}</p>
   <div class="grid">
-    ${imageList.map(img => `<div class="card"><img src="${img}" alt="${img}" /><div class="name">${img}</div></div>`).join('\n    ')}
+    ${imageList.map((img) => `<div class="card"><img src="${img}" alt="${img}" /><div class="name">${img}</div></div>`).join('\n    ')}
   </div>
 </body>
 </html>`;
+      if (this.metaConfig?.enabled) {
+        galleryHtml = injectMetaTagsIntoHtml(galleryHtml, this.metaConfig);
+      }
       zip.file('gallery.html', galleryHtml);
 
-      zip.file('README.txt', `================================================================================
+      zip.file(
+        'README.txt',
+        `================================================================================
 SiteVault Images-Only Bundle
 ================================================================================
 Target URL:        ${this.config.rootUrl}
@@ -448,28 +639,26 @@ Crawled On:        ${new Date().toISOString()}
 
 Open "gallery.html" to view all captured images in a single local gallery.
 All individual image files are stored in the /assets/image/ directory.
-`);
+`
+      );
     } else if (bundleType === 'code-only') {
-      // 1. Add all HTML pages
       for (const page of this.pages.values()) {
         zip.file(page.relativePath, page.rewrittenHtml || page.rawHtml);
       }
 
-      // 2. Add only CSS and JS scripts
       let codeAssetCount = 0;
       for (const asset of this.assets.values()) {
-        if (asset.category === 'css' || asset.category === 'js' || asset.isText) {
-          if (asset.textContent) {
-            zip.file(asset.relativePath, asset.textContent);
-            codeAssetCount++;
-          } else if (asset.base64Data) {
-            zip.file(asset.relativePath, asset.base64Data, { base64: true });
+        if ((asset.category === 'css' || asset.category === 'js' || asset.isText) && !asset.skipped) {
+          if (asset.textContent !== undefined || asset.base64Data) {
+            writeAssetToZip(asset);
             codeAssetCount++;
           }
         }
       }
 
-      zip.file('README.txt', `================================================================================
+      zip.file(
+        'README.txt',
+        `================================================================================
 SiteVault Code-Only Bundle (HTML, CSS & JS)
 ================================================================================
 Target URL:        ${this.config.rootUrl}
@@ -478,21 +667,18 @@ Total HTML Pages:  ${this.pages.size}
 Total Code Assets: ${codeAssetCount}
 Crawled On:        ${new Date().toISOString()}
 
-Double-click "index.html" to view the code and structure offline.
-All stylesheets and scripts are saved in /assets/css/ and /assets/js/.
-`);
+HOW TO BROWSE THIS ARCHIVE OFFLINE:
+1. Extract all files into a folder.
+2. Open "index.html" in your browser (for sites using ES module scripts, run "npx serve ." inside the folder).
+`
+      );
     } else {
-      // Full site archive
       for (const page of this.pages.values()) {
         zip.file(page.relativePath, page.rewrittenHtml || page.rawHtml);
       }
 
       for (const asset of this.assets.values()) {
-        if (asset.base64Data) {
-          zip.file(asset.relativePath, asset.base64Data, { base64: true });
-        } else if (asset.textContent) {
-          zip.file(asset.relativePath, asset.textContent);
-        }
+        writeAssetToZip(asset);
       }
 
       const readme = `================================================================================
@@ -509,21 +695,24 @@ HOW TO BROWSE THIS ARCHIVE OFFLINE:
 --------------------------------------------------------------------------------
 1. Extract all files into a folder on your computer.
 2. Double-click "index.html" to open the website in any modern web browser.
-3. All internal links, stylesheets, scripts, and media have been rewritten to
-   relative offline paths, meaning you can browse the site completely disconnected
-   from the internet!
+3. For JavaScript-heavy sites using ES modules (<script type="module">), run a
+   local static server inside the extracted folder (e.g. "npx serve ." or
+   "python3 -m http.server 8080") so the browser allows module scripts cleanly.
 `;
       zip.file('README.txt', readme);
     }
 
-    return await zip.generateAsync({
-      type: 'blob',
-      compression: 'DEFLATE',
-      compressionOptions: { level: 6 },
-    }, (metadata) => {
-      if (onZipProgress) {
-        onZipProgress(Math.round(metadata.percent));
+    return await zip.generateAsync(
+      {
+        type: 'blob',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      },
+      (metadata) => {
+        if (onZipProgress) {
+          onZipProgress(Math.round(metadata.percent));
+        }
       }
-    });
+    );
   }
 }

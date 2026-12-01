@@ -26,54 +26,266 @@ const BLOCKED_HOSTNAMES = new Set([
   'broadcasthost',
   'ip6-localhost',
   'ip6-loopback',
+  'metadata',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'host.docker.internal',
 ]);
 
-function isPrivateOrReservedIp(ip: string): boolean {
-  const clean = ip.replace(/^::ffff:/i, '');
-  if (net.isIPv4(clean)) {
-    const parts = clean.split('.').map(Number);
-    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-    return false;
+class SsrfBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SsrfBlockedError';
   }
-  if (net.isIPv6(clean)) {
-    const lower = clean.toLowerCase();
-    return (
-      lower === '::' ||
-      lower === '::1' ||
-      lower.startsWith('fc') ||
-      lower.startsWith('fd') ||
-      lower.startsWith('fe80:')
-    );
+}
+
+class PayloadTooLargeError extends Error {
+  public declaredBytes: number;
+  constructor(message: string, declaredBytes: number) {
+    super(message);
+    this.name = 'PayloadTooLargeError';
+    this.declaredBytes = declaredBytes;
+  }
+}
+
+function isBlockedHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/\.$/, '');
+  if (BLOCKED_HOSTNAMES.has(lower)) return true;
+  if (
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.localdomain') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
   }
   return false;
 }
 
-async function validatePublicTargetUrl(rawUrl: string): Promise<URL> {
+function parseIpv6ToGroups(ip: string): number[] | null {
+  const zoneIdx = ip.indexOf('%');
+  const clean = (zoneIdx !== -1 ? ip.slice(0, zoneIdx) : ip).toLowerCase();
+  if (!net.isIPv6(clean)) return null;
+
+  // Expand embedded IPv4 tail if present (e.g. ::ffff:127.0.0.1)
+  const lastColon = clean.lastIndexOf(':');
+  let normalized = clean;
+  if (lastColon !== -1 && clean.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = clean.slice(lastColon + 1);
+    if (!net.isIPv4(ipv4Part)) return null;
+    const octets = ipv4Part.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${clean.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (missing < 0) return null;
+
+  const groups: number[] = [];
+  for (const h of left) groups.push(parseInt(h, 16));
+  for (let i = 0; i < (halves.length === 2 ? missing : 0); i++) groups.push(0);
+  for (const h of right) groups.push(parseInt(h, 16));
+
+  return groups.length === 8 ? groups : null;
+}
+
+function isPrivateIpv4Octets(a: number, b: number, c: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true; // Unspecified, RFC1918, Loopback
+  if (a === 169 && b === 254) return true; // Link-local / Cloud Metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC6598
+  if (a === 192 && b === 0 && c === 0) return true; // IETF Protocol Assignments
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // Multicast & Reserved & Broadcast
+  return false;
+}
+
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const unbracketed = ip.trim().replace(/^\[|\]$/g, '');
+  const clean = unbracketed.replace(/^::ffff:/i, '');
+
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    return isPrivateIpv4Octets(parts[0], parts[1], parts[2]);
+  }
+
+  const groups = parseIpv6ToGroups(unbracketed);
+  if (groups) {
+    const isAllZeroPrefix =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0;
+
+    // :: (unspecified) or ::1 (loopback)
+    if (isAllZeroPrefix && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) {
+      return true;
+    }
+
+    // ::ffff:0:0/96 IPv4-mapped or ::/96 IPv4-compatible IPv6
+    if (isAllZeroPrefix && (groups[5] === 0xffff || groups[5] === 0)) {
+      const a = (groups[6] >> 8) & 0xff;
+      const b = groups[6] & 0xff;
+      const c = (groups[7] >> 8) & 0xff;
+      return isPrivateIpv4Octets(a, b, c);
+    }
+
+    // Unique local fc00::/7 (includes fd00:ec2::254 AWS IPv6 metadata)
+    if ((groups[0] & 0xfe00) === 0xfc00) return true;
+    // Link-local fe80::/10
+    if ((groups[0] & 0xffc0) === 0xfe80) return true;
+    // Multicast ff00::/8
+    if ((groups[0] & 0xff00) === 0xff00) return true;
+    // NAT64 64:ff9b::/96 (check embedded IPv4 in groups[6..7])
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+      const a = (groups[6] >> 8) & 0xff;
+      const b = groups[6] & 0xff;
+      const c = (groups[7] >> 8) & 0xff;
+      return isPrivateIpv4Octets(a, b, c);
+    }
+    // 6to4 2002::/16 (check embedded IPv4 in groups[1..2])
+    if (groups[0] === 0x2002) {
+      const a = (groups[1] >> 8) & 0xff;
+      const b = groups[1] & 0xff;
+      const c = (groups[2] >> 8) & 0xff;
+      return isPrivateIpv4Octets(a, b, c);
+    }
+    return false;
+  }
+
+  return false;
+}
+
+export async function validatePublicTargetUrl(rawUrl: string): Promise<URL> {
   const parsed = new URL(rawUrl);
   if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('Invalid URL protocol. Only HTTP and HTTPS are supported.');
+    throw new SsrfBlockedError('Invalid URL protocol. Only HTTP and HTTPS are supported.');
   }
+
   const hostname = parsed.hostname.toLowerCase();
-  if (BLOCKED_HOSTNAMES.has(hostname) || isPrivateOrReservedIp(hostname)) {
-    throw new Error('Target host is not allowed.');
+  const unbracketed = hostname.replace(/^\[|\]$/g, '');
+
+  if (isBlockedHostname(unbracketed) || isPrivateOrReservedIp(unbracketed)) {
+    throw new SsrfBlockedError('Target host is not allowed.');
   }
+
+  if (net.isIP(unbracketed) !== 0) {
+    return parsed;
+  }
+
+  let records: Array<{ address: string; family: number }>;
   try {
-    const records = await dns.lookup(hostname, { all: true });
-    for (const rec of records) {
-      if (isPrivateOrReservedIp(rec.address)) {
-        throw new Error('Target resolves to a restricted network address.');
+    records = await dns.lookup(unbracketed, { all: true });
+  } catch {
+    throw new SsrfBlockedError('Target hostname could not be resolved safely.');
+  }
+
+  if (!records || records.length === 0) {
+    throw new SsrfBlockedError('Target hostname resolved to no network addresses.');
+  }
+
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new SsrfBlockedError('Target resolves to a restricted network address.');
+    }
+  }
+
+  return parsed;
+}
+
+async function readResponseBufferWithLimit(
+  response: globalThis.Response,
+  maxBytes: number
+): Promise<Buffer> {
+  const contentLengthHeader = response.headers.get('content-length');
+  if (maxBytes > 0 && contentLengthHeader) {
+    const declaredBytes = parseInt(contentLengthHeader, 10);
+    if (!isNaN(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new PayloadTooLargeError('Response exceeds maximum allowed byte limit', declaredBytes);
+    }
+  }
+
+  if (!response.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (maxBytes > 0 && total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new PayloadTooLargeError('Response stream exceeds maximum allowed byte limit', total);
+        }
+        chunks.push(value);
       }
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('restricted')) {
-      throw err;
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+async function safeFetch(
+  rawUrl: string,
+  options: {
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    maxRedirects?: number;
+  } = {}
+): Promise<{ response: globalThis.Response; finalUrl: string }> {
+  const { headers = {}, timeoutMs = 20000, maxRedirects = 5 } = options;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await validatePublicTargetUrl(currentUrl);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(currentUrl, {
+        signal: controller.signal,
+        headers,
+        redirect: 'manual',
+      });
+
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) {
+          return { response, finalUrl: currentUrl };
+        }
+        currentUrl = new URL(location, currentUrl).href;
+        continue;
+      }
+
+      return { response, finalUrl: response.url || currentUrl };
+    } finally {
+      clearTimeout(timeout);
     }
   }
-  return parsed;
+
+  throw new Error('Too many redirects');
 }
 
 // Health Check
@@ -90,40 +302,37 @@ app.get('/api/proxy', async (req: Request, res: Response) => {
   }
 
   try {
-    const parsed = await validatePublicTargetUrl(targetUrl);
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
-
-    const response = await fetch(targetUrl, {
-      signal: controller.signal,
+    const parsed = new URL(targetUrl);
+    const { response } = await safeFetch(targetUrl, {
+      timeoutMs: 20000,
       headers: {
         'User-Agent': BROWSER_USER_AGENT,
         'Accept': '*/*',
         'Accept-Language': 'en-US,en;q=0.9',
         'Referer': `${parsed.protocol}//${parsed.host}/`,
       },
-      redirect: 'follow',
     });
 
-    clearTimeout(timeout);
-
+    const buffer = await readResponseBufferWithLimit(response, 25 * 1024 * 1024);
     const contentType = response.headers.get('content-type') || 'application/octet-stream';
-    const contentLength = response.headers.get('content-length');
 
     res.status(response.status);
     res.setHeader('Content-Type', contentType);
-    if (contentLength) {
-      res.setHeader('Content-Length', contentLength);
-    }
+    res.setHeader('Content-Length', String(buffer.byteLength));
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src * data: blob:; style-src 'unsafe-inline'"
+    );
     res.setHeader('Cache-Control', 'public, max-age=3600');
 
-    const arrayBuffer = await response.arrayBuffer();
-    res.send(Buffer.from(arrayBuffer));
+    res.send(buffer);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    res.status(502).json({ error: `Proxy fetch failed: ${message}`, url: targetUrl });
+    const status =
+      err instanceof SsrfBlockedError ? 403 : err instanceof PayloadTooLargeError ? 413 : 502;
+    res.status(status).json({ error: `Proxy fetch failed: ${message}`, url: targetUrl });
   }
 });
 
@@ -131,6 +340,62 @@ interface ScrapeAsset {
   url: string;
   category: 'css' | 'js' | 'image' | 'font' | 'media' | 'other';
   tag: string;
+}
+
+const NON_HTML_LINK_EXT_RE =
+  /\.(png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff|woff2?|ttf|otf|eot|css|js|mjs|map|json|xml|pdf|zip|tar|gz|rar|7z|mp4|webm|ogg|mp3|wav|flac|aac|exe|dmg)$/i;
+
+function classifyUrlByExt(rawUrl: string): ScrapeAsset['category'] {
+  try {
+    const ext = path.extname(new URL(rawUrl).pathname).toLowerCase();
+    if (['.woff', '.woff2', '.ttf', '.eot', '.otf'].includes(ext)) return 'font';
+    if (['.png', '.jpg', '.jpeg', '.svg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tiff'].includes(ext)) return 'image';
+    if (['.css'].includes(ext)) return 'css';
+    if (['.js', '.mjs'].includes(ext)) return 'js';
+    if (['.mp4', '.webm', '.ogg', '.mp3', '.wav', '.flac', '.aac'].includes(ext)) return 'media';
+  } catch {}
+  return 'other';
+}
+
+function parseSrcsetUrls(srcset: string): string[] {
+  const urls: string[] = [];
+  if (!srcset) return urls;
+  // Split commas that start a new candidate (do not split inside data: URIs)
+  const parts = srcset.split(/,(?=\s*(?:https?:|\/|\.\.?\/|[a-zA-Z0-9_-]|data:))/);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const candidate = trimmed.split(/\s+/)[0];
+    if (candidate && !candidate.startsWith('data:')) {
+      urls.push(candidate);
+    }
+  }
+  return urls;
+}
+
+function extractCssSnippetUrls(cssText: string): Array<{ raw: string; isImport: boolean }> {
+  const results: Array<{ raw: string; isImport: boolean }> = [];
+  if (!cssText) return results;
+  const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  const importRe = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = importRe.exec(stripped)) !== null) {
+    const raw = (m[2] || m[4] || '').trim();
+    if (raw && !raw.startsWith('data:') && !raw.startsWith('#') && !raw.startsWith('%23')) {
+      results.push({ raw, isImport: true });
+    }
+  }
+
+  const urlRe = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+  while ((m = urlRe.exec(stripped)) !== null) {
+    const raw = (m[2] || '').trim();
+    if (raw && !raw.startsWith('data:') && !raw.startsWith('#') && !raw.startsWith('%23')) {
+      results.push({ raw, isImport: false });
+    }
+  }
+
+  return results;
 }
 
 // Scrape and parse page endpoint
@@ -146,34 +411,29 @@ app.post('/api/crawl-page', async (req: Request, res: Response) => {
     const pageUrlObj = await validatePublicTargetUrl(url);
     const domainToMatch = rootDomain || pageUrlObj.hostname;
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
-
-    const response = await fetch(url, {
-      signal: controller.signal,
+    const { response, finalUrl } = await safeFetch(url, {
+      timeoutMs: 20000,
       headers: {
         'User-Agent': BROWSER_USER_AGENT,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
       },
-      redirect: 'follow',
     });
 
-    clearTimeout(timeout);
-
-    const finalUrl = response.url || url;
     const finalUrlObj = new URL(finalUrl);
     const contentType = response.headers.get('content-type') || '';
-    const isHtml = contentType.toLowerCase().includes('text/html') || contentType.toLowerCase().includes('application/xhtml');
+    const isHtml =
+      contentType.toLowerCase().includes('text/html') ||
+      contentType.toLowerCase().includes('application/xhtml');
 
     if (!isHtml) {
-      const arrayBuffer = await response.arrayBuffer();
+      await response.body?.cancel().catch(() => {});
       res.json({
         url: finalUrl,
         isHtml: false,
         contentType,
         status: response.status,
-        sizeBytes: arrayBuffer.byteLength,
+        sizeBytes: 0,
         title: path.basename(finalUrlObj.pathname) || finalUrl,
         subpages: [],
         assets: [],
@@ -182,150 +442,168 @@ app.post('/api/crawl-page', async (req: Request, res: Response) => {
       return;
     }
 
-    const html = await response.text();
+    const htmlBuffer = await readResponseBufferWithLimit(response, 15 * 1024 * 1024);
+    const html = htmlBuffer.toString('utf8');
     const $ = cheerio.load(html);
+
+    const baseHref = $('base[href]').first().attr('href');
+    let effectiveBaseUrl = finalUrl;
+    if (baseHref) {
+      try {
+        effectiveBaseUrl = new URL(baseHref, finalUrl).href;
+      } catch {}
+    }
 
     const title = $('title').first().text().trim() || finalUrlObj.hostname;
 
     const subpagesSet = new Set<string>();
     const assetsMap = new Map<string, ScrapeAsset>();
 
-    // 1. Extract internal subpages from <a> tags
-    $('a[href]').each((_, el) => {
-      const href = $(el).attr('href');
-      if (!href) return;
-      if (href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('tel:')) {
+    const addAsset = (rawVal: string | undefined, category: ScrapeAsset['category'], tag: string) => {
+      if (!rawVal) return;
+      const trimmed = rawVal.trim();
+      if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('#') || trimmed.startsWith('%23') || trimmed.startsWith('javascript:')) {
         return;
       }
       try {
-        const resolved = new URL(href, finalUrl);
-        // Same domain or subdomain match
+        const resolved = new URL(trimmed, effectiveBaseUrl);
+        if (!['http:', 'https:'].includes(resolved.protocol)) return;
+        resolved.hash = '';
+        if (!assetsMap.has(resolved.href)) {
+          assetsMap.set(resolved.href, { url: resolved.href, category, tag });
+        }
+      } catch {}
+    };
+
+    // 1. Extract internal subpages from <a> and <area> tags
+    $('a[href], area[href]').each((_, el) => {
+      const href = $(el).attr('href');
+      if (!href) return;
+      const trimmed = href.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('javascript:') || trimmed.startsWith('mailto:') || trimmed.startsWith('tel:')) {
+        return;
+      }
+      try {
+        const resolved = new URL(trimmed, effectiveBaseUrl);
         const isSameDomain =
           resolved.hostname === domainToMatch ||
           resolved.hostname.endsWith(`.${domainToMatch}`) ||
           domainToMatch.endsWith(`.${resolved.hostname}`);
 
         if (isSameDomain && ['http:', 'https:'].includes(resolved.protocol)) {
-          // Strip fragment hash
+          if (NON_HTML_LINK_EXT_RE.test(resolved.pathname)) {
+            return;
+          }
           resolved.hash = '';
-          const cleanUrl = resolved.href;
-          subpagesSet.add(cleanUrl);
+          subpagesSet.add(resolved.href);
         }
-      } catch {
-        // Ignore invalid URL
-      }
+      } catch {}
     });
 
-    // 2. Extract Stylesheets (<link rel="stylesheet">)
+    // 2. Extract Stylesheets (<link rel="stylesheet"> & preload styles)
     if (includeStyles) {
       $('link[rel="stylesheet"], link[as="style"]').each((_, el) => {
-        const href = $(el).attr('href');
-        if (!href) return;
-        try {
-          const resolved = new URL(href, finalUrl).href;
-          assetsMap.set(resolved, { url: resolved, category: 'css', tag: 'link' });
-        } catch {}
+        addAsset($(el).attr('href'), 'css', 'link');
       });
     }
 
-    // 3. Extract Scripts (<script src="...">)
+    // 3. Extract Scripts (<script src="...">, modulepreload, preload script)
     if (includeScripts) {
       $('script[src]').each((_, el) => {
-        const src = $(el).attr('src');
-        if (!src) return;
-        try {
-          const resolved = new URL(src, finalUrl).href;
-          assetsMap.set(resolved, { url: resolved, category: 'js', tag: 'script' });
-        } catch {}
+        addAsset($(el).attr('src'), 'js', 'script');
+      });
+      $('link[rel="modulepreload"], link[rel="preload"][as="script"]').each((_, el) => {
+        addAsset($(el).attr('href'), 'js', 'modulepreload');
       });
     }
 
-    // 4. Extract Images & Favicons
+    // 4. Extract Images, Picture/Source, Video Posters, Icons & SVG Sprites
     if (includeImages) {
-      // <img> tags
       $('img').each((_, el) => {
-        const src = $(el).attr('src') || $(el).attr('data-src') || $(el).attr('data-lazy-src');
-        if (src && !src.startsWith('data:')) {
-          try {
-            const resolved = new URL(src, finalUrl).href;
-            assetsMap.set(resolved, { url: resolved, category: 'image', tag: 'img' });
-          } catch {}
+        const attrs = ['src', 'data-src', 'data-lazy-src', 'data-original', 'data-url'];
+        for (const attr of attrs) {
+          addAsset($(el).attr(attr), 'image', 'img');
         }
-
-        // srcset
-        const srcset = $(el).attr('srcset');
-        if (srcset) {
-          const parts = srcset.split(',');
-          for (const part of parts) {
-            const trimmed = part.trim().split(/\s+/)[0];
-            if (trimmed && !trimmed.startsWith('data:')) {
-              try {
-                const resolved = new URL(trimmed, finalUrl).href;
-                assetsMap.set(resolved, { url: resolved, category: 'image', tag: 'srcset' });
-              } catch {}
+        const srcsetAttrs = ['srcset', 'data-srcset', 'data-lazy-srcset'];
+        for (const sAttr of srcsetAttrs) {
+          const val = $(el).attr(sAttr);
+          if (val) {
+            for (const candidate of parseSrcsetUrls(val)) {
+              addAsset(candidate, 'image', 'srcset');
             }
           }
         }
       });
 
-      // Favicons & icons
-      $('link[rel*="icon"], link[rel="apple-touch-icon"]').each((_, el) => {
-        const href = $(el).attr('href');
-        if (href && !href.startsWith('data:')) {
-          try {
-            const resolved = new URL(href, finalUrl).href;
-            assetsMap.set(resolved, { url: resolved, category: 'image', tag: 'icon' });
-          } catch {}
+      $('picture source, source').each((_, el) => {
+        const srcset = $(el).attr('srcset') || $(el).attr('data-srcset');
+        if (srcset) {
+          for (const candidate of parseSrcsetUrls(srcset)) {
+            addAsset(candidate, 'image', 'picture-source');
+          }
         }
-      });
-
-      // SVG images
-      $('image').each((_, el) => {
-        const href = $(el).attr('href') || $(el).attr('xlink:href');
-        if (href && !href.startsWith('data:')) {
+        const src = $(el).attr('src');
+        if (src) {
           try {
-            const resolved = new URL(href, finalUrl).href;
-            assetsMap.set(resolved, { url: resolved, category: 'image', tag: 'svg-image' });
-          } catch {}
-        }
-      });
-    }
-
-    // 5. Extract Fonts (<link rel="preload" as="font">)
-    if (includeFonts) {
-      $('link[as="font"], link[rel="preload"][as="font"]').each((_, el) => {
-        const href = $(el).attr('href');
-        if (href) {
-          try {
-            const resolved = new URL(href, finalUrl).href;
-            assetsMap.set(resolved, { url: resolved, category: 'font', tag: 'font-preload' });
-          } catch {}
-        }
-      });
-    }
-
-    // 6. CSS Inline and url(...) extraction
-    const cssUrlRegex = /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi;
-    $('style').each((_, el) => {
-      const styleContent = $(el).html() || '';
-      let match;
-      while ((match = cssUrlRegex.exec(styleContent)) !== null) {
-        const raw = match[1].trim();
-        if (raw && !raw.startsWith('data:') && !raw.startsWith('#')) {
-          try {
-            const resolved = new URL(raw, finalUrl).href;
-            const ext = path.extname(new URL(resolved).pathname).toLowerCase();
-            let cat: ScrapeAsset['category'] = 'other';
-            if (['.woff', '.woff2', '.ttf', '.eot', '.otf'].includes(ext)) cat = 'font';
-            else if (['.png', '.jpg', '.jpeg', '.svg', '.gif', '.webp', '.avif'].includes(ext)) cat = 'image';
-            else if (['.css'].includes(ext)) cat = 'css';
-
-            if ((cat === 'image' && includeImages) || (cat === 'font' && includeFonts) || (cat === 'css' && includeStyles)) {
-              assetsMap.set(resolved, { url: resolved, category: cat, tag: 'css-url' });
+            const resolvedSrc = new URL(src, effectiveBaseUrl).href;
+            const cat = classifyUrlByExt(resolvedSrc);
+            if (cat === 'image') {
+              addAsset(src, 'image', 'source');
             }
           } catch {}
         }
+      });
+
+      $('video').each((_, el) => {
+        addAsset($(el).attr('poster'), 'image', 'video-poster');
+      });
+
+      $('link[rel*="icon"], link[rel="apple-touch-icon"], link[rel="mask-icon"], link[rel="preload"][as="image"]').each((_, el) => {
+        addAsset($(el).attr('href'), 'image', 'icon');
+      });
+
+      $('image, use').each((_, el) => {
+        const rawHref = $(el).attr('href') || $(el).attr('xlink:href');
+        if (rawHref && !rawHref.trim().startsWith('#')) {
+          addAsset(rawHref, 'image', 'svg-ref');
+        }
+      });
+    }
+
+    // 5. Extract Fonts (<link as="font">)
+    if (includeFonts) {
+      $('link[as="font"], link[rel="preload"][as="font"]').each((_, el) => {
+        addAsset($(el).attr('href'), 'font', 'font-preload');
+      });
+    }
+
+    // 6. CSS Inline <style> blocks and style="..." attributes
+    const handleCssText = (cssText: string, tagLabel: string) => {
+      for (const { raw, isImport } of extractCssSnippetUrls(cssText)) {
+        try {
+          const resolved = new URL(raw, effectiveBaseUrl).href;
+          let cat: ScrapeAsset['category'] = isImport ? 'css' : classifyUrlByExt(resolved);
+          if (!isImport && cat === 'other') {
+            // Unextensioned CSS url(...) is almost always an image (e.g. CDN image)
+            cat = 'image';
+          }
+          if (
+            (cat === 'image' && includeImages) ||
+            (cat === 'font' && includeFonts) ||
+            (cat === 'css' && includeStyles)
+          ) {
+            addAsset(resolved, cat, tagLabel);
+          }
+        } catch {}
       }
+    };
+
+    $('style').each((_, el) => {
+      handleCssText($(el).html() || '', 'css-url');
+    });
+
+    $('[style]').each((_, el) => {
+      handleCssText($(el).attr('style') || '', 'inline-style');
     });
 
     res.json({
@@ -341,7 +619,9 @@ app.post('/api/crawl-page', async (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: `Failed to crawl page: ${message}`, url });
+    const status =
+      err instanceof SsrfBlockedError ? 403 : err instanceof PayloadTooLargeError ? 413 : 500;
+    res.status(status).json({ error: `Failed to crawl page: ${message}`, url });
   }
 });
 
@@ -353,74 +633,66 @@ app.post('/api/fetch-asset', async (req: Request, res: Response) => {
     return;
   }
 
-  const maxBytes = maxAssetSizeMB && Number(maxAssetSizeMB) > 0 ? Number(maxAssetSizeMB) * 1024 * 1024 : 0;
+  const userMaxBytes =
+    maxAssetSizeMB && Number(maxAssetSizeMB) > 0 ? Number(maxAssetSizeMB) * 1024 * 1024 : 0;
+  const serverHardCeiling = 50 * 1024 * 1024;
+  const effectiveLimitBytes =
+    userMaxBytes > 0 ? Math.min(userMaxBytes, serverHardCeiling) : serverHardCeiling;
 
   try {
-    await validatePublicTargetUrl(url);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-
-    const response = await fetch(url, {
-      signal: controller.signal,
+    const parsedReq = new URL(url);
+    const { response, finalUrl } = await safeFetch(url, {
+      timeoutMs: 15000,
       headers: {
         'User-Agent': BROWSER_USER_AGENT,
         'Accept': '*/*',
-        'Referer': url,
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Referer': `${parsedReq.protocol}//${parsedReq.host}/`,
       },
-      redirect: 'follow',
     });
 
-    clearTimeout(timeout);
-
     const contentType = response.headers.get('content-type') || 'application/octet-stream';
-    const contentLengthHeader = response.headers.get('content-length');
 
-    // If Content-Length header is present and exceeds max threshold, abort reading body
-    if (maxBytes > 0 && contentLengthHeader) {
-      const declaredBytes = parseInt(contentLengthHeader, 10);
-      if (!isNaN(declaredBytes) && declaredBytes > maxBytes) {
+    let buffer: Buffer;
+    try {
+      buffer = await readResponseBufferWithLimit(response, effectiveLimitBytes);
+    } catch (sizeErr) {
+      if (sizeErr instanceof PayloadTooLargeError) {
+        const reason =
+          userMaxBytes > 0 && sizeErr.declaredBytes > userMaxBytes
+            ? `Exceeds ${maxAssetSizeMB} MB size filter (${(sizeErr.declaredBytes / (1024 * 1024)).toFixed(1)} MB)`
+            : `Exceeds 50 MB server single-asset ceiling (${(sizeErr.declaredBytes / (1024 * 1024)).toFixed(1)} MB)`;
         res.json({
           url,
+          finalUrl,
           status: response.status,
           contentType,
-          sizeBytes: declaredBytes,
+          sizeBytes: sizeErr.declaredBytes,
           skipped: true,
-          skipReason: `Exceeds ${maxAssetSizeMB} MB size filter (${(declaredBytes / (1024 * 1024)).toFixed(1)} MB)`,
+          skipReason: reason,
           isText: false,
           textContent: null,
           base64: null,
         });
         return;
       }
+      throw sizeErr;
     }
 
-    const buffer = Buffer.from(await response.arrayBuffer());
-
-    // If buffer length exceeds threshold
-    if (maxBytes > 0 && buffer.byteLength > maxBytes) {
-      res.json({
-        url,
-        status: response.status,
-        contentType,
-        sizeBytes: buffer.byteLength,
-        skipped: true,
-        skipReason: `Exceeds ${maxAssetSizeMB} MB size filter (${(buffer.byteLength / (1024 * 1024)).toFixed(1)} MB)`,
-        isText: false,
-        textContent: null,
-        base64: null,
-      });
-      return;
-    }
-
+    const lowerMime = contentType.toLowerCase();
+    const urlPath = new URL(finalUrl).pathname.toLowerCase();
     const isText =
-      contentType.includes('text') ||
-      contentType.includes('javascript') ||
-      contentType.includes('json') ||
-      contentType.includes('xml') ||
-      contentType.includes('svg');
+      lowerMime.includes('text') ||
+      lowerMime.includes('javascript') ||
+      lowerMime.includes('ecmascript') ||
+      lowerMime.includes('json') ||
+      lowerMime.includes('xml') ||
+      lowerMime.includes('svg') ||
+      /\.(css|js|mjs|svg|json|xml|txt)$/i.test(urlPath);
 
     res.json({
       url,
+      finalUrl,
       status: response.status,
       contentType,
       sizeBytes: buffer.byteLength,
@@ -431,7 +703,8 @@ app.post('/api/fetch-asset', async (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    res.status(502).json({ error: message, url });
+    const status = err instanceof SsrfBlockedError ? 403 : 502;
+    res.status(status).json({ error: message, url });
   }
 });
 

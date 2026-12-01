@@ -41,14 +41,26 @@ export function getAssetCategory(urlStr: string, mimeType?: string): AssetCatego
 }
 
 /**
- * Sanitize segment to be a valid file or folder name
+ * Sanitize segment to be a valid file or folder name without %XX encoding mismatches
  */
 export function sanitizePathSegment(segment: string): string {
-  return segment
-    .replace(/[<>:"/\\|?*#]+/g, '_')
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {}
+  const cleaned = decoded
+    .replace(/[<>:"/\\|?*#%]+/g, '_')
     .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
     .substring(0, 100);
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return '_';
+  }
+  return cleaned;
 }
+
+const KNOWN_ASSET_EXT_RE =
+  /\.(css|js|mjs|json|xml|txt|png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|flac|aac|pdf|webmanifest)$/i;
 
 /**
  * Generate a consistent, safe local relative file path for a crawled page
@@ -58,24 +70,35 @@ export function getPageRelativePath(pageUrl: string, rootUrl: string): string {
     const pageObj = new URL(pageUrl);
     const rootObj = new URL(rootUrl);
 
+    const isSubdomain =
+      pageObj.hostname.toLowerCase() !== rootObj.hostname.toLowerCase() &&
+      pageObj.hostname.toLowerCase() !== `www.${rootObj.hostname.toLowerCase()}` &&
+      `www.${pageObj.hostname.toLowerCase()}` !== rootObj.hostname.toLowerCase();
+
+    const domainPrefix = isSubdomain ? `_domains/${sanitizePathSegment(pageObj.hostname)}/` : '';
+
     let pathname = pageObj.pathname;
     if (pathname === '/' || pathname === '') {
-      return 'index.html';
+      let suffix = '';
+      if (pageObj.search) {
+        const cleanSearch = sanitizePathSegment(pageObj.search.replace('?', '_'));
+        suffix = `_${cleanSearch.substring(0, 20)}`;
+      }
+      return `${domainPrefix}index${suffix}.html`;
     }
 
-    // Strip leading slash
     if (pathname.startsWith('/')) {
       pathname = pathname.substring(1);
     }
-    // Strip trailing slash
     if (pathname.endsWith('/')) {
       pathname = pathname.substring(0, pathname.length - 1);
     }
 
-    // Split into segments
-    const segments = pathname.split('/').map(sanitizePathSegment);
+    const segments = pathname.split('/').filter(Boolean).map(sanitizePathSegment);
+    if (segments.length === 0) {
+      return `${domainPrefix}index.html`;
+    }
 
-    // If query parameters exist, hash or attach them
     let suffix = '';
     if (pageObj.search) {
       const cleanSearch = sanitizePathSegment(pageObj.search.replace('?', '_'));
@@ -85,44 +108,65 @@ export function getPageRelativePath(pageUrl: string, rootUrl: string): string {
     const last = segments[segments.length - 1];
     if (last.endsWith('.html') || last.endsWith('.htm')) {
       segments[segments.length - 1] = last.replace(/\.html?$/i, `${suffix}.html`);
-      return segments.join('/');
+      return `${domainPrefix}${segments.join('/')}`;
     }
 
-    // Otherwise treat as folder with index.html or slug.html
-    return `${segments.join('/')}${suffix}.html`;
+    return `${domainPrefix}${segments.join('/')}${suffix}.html`;
   } catch {
     return `page_${Math.random().toString(36).substring(2, 8)}.html`;
+  }
+}
+
+function inferExtensionFromMime(category: AssetCategory, mimeType?: string): string {
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.includes('text/css')) return '.css';
+  if (mime.includes('javascript') || mime.includes('ecmascript')) return '.js';
+  if (mime.includes('image/svg+xml')) return '.svg';
+  if (mime.includes('image/png')) return '.png';
+  if (mime.includes('image/jpeg')) return '.jpg';
+  if (mime.includes('image/webp')) return '.webp';
+  if (mime.includes('image/avif')) return '.avif';
+  if (mime.includes('image/gif')) return '.gif';
+  if (mime.includes('image/x-icon') || mime.includes('image/vnd.microsoft.icon')) return '.ico';
+  if (mime.includes('font/woff2') || mime.includes('woff2')) return '.woff2';
+  if (mime.includes('font/woff') || mime.includes('woff')) return '.woff';
+  if (mime.includes('font/ttf') || mime.includes('truetype')) return '.ttf';
+  if (mime.includes('font/otf') || mime.includes('opentype')) return '.otf';
+  if (mime.includes('application/json') || mime.includes('manifest+json')) return '.json';
+
+  switch (category) {
+    case 'css': return '.css';
+    case 'js': return '.js';
+    case 'image': return '.png';
+    case 'font': return '.woff2';
+    case 'media': return '.mp4';
+    default: return '.bin';
   }
 }
 
 /**
  * Generate a consistent, safe local relative file path for an asset
  */
-export function getAssetRelativePath(assetUrl: string, category: AssetCategory): string {
+export function getAssetRelativePath(assetUrl: string, category: AssetCategory, mimeType?: string): string {
   try {
     const parsed = new URL(assetUrl);
     let pathname = parsed.pathname;
 
-    // Remove leading slash
     if (pathname.startsWith('/')) pathname = pathname.substring(1);
 
     const segments = pathname.split('/').filter(Boolean).map(sanitizePathSegment);
     let filename = segments.pop() || 'asset';
 
-    // Ensure extension exists based on category if missing
-    if (!filename.includes('.')) {
-      switch (category) {
-        case 'css': filename += '.css'; break;
-        case 'js': filename += '.js'; break;
-        case 'image': filename += '.png'; break;
-        case 'font': filename += '.woff2'; break;
-        default: filename += '.bin';
-      }
+    const hasKnownExt = KNOWN_ASSET_EXT_RE.test(filename);
+    if (!hasKnownExt) {
+      filename += inferExtensionFromMime(category, mimeType);
+    } else if (category === 'css' && !filename.toLowerCase().endsWith('.css')) {
+      filename += '.css';
+    } else if (category === 'js' && !/\.(js|mjs)$/i.test(filename)) {
+      filename += '.js';
     }
 
-    // Prefix by category folder to keep ZIP clean and organized
     const folder = `assets/${category}`;
-    // Add short hash of full URL to avoid collisions with same-named assets from different folders
     const hash = Math.abs(hashCode(assetUrl)).toString(36).substring(0, 6);
     const extIndex = filename.lastIndexOf('.');
     if (extIndex !== -1) {
@@ -134,7 +178,7 @@ export function getAssetRelativePath(assetUrl: string, category: AssetCategory):
     return `${folder}/${filename}_${hash}`;
   } catch {
     const hash = Math.abs(hashCode(assetUrl)).toString(36).substring(0, 8);
-    return `assets/${category}/asset_${hash}`;
+    return `assets/${category}/asset_${hash}${inferExtensionFromMime(category, mimeType)}`;
   }
 }
 
@@ -150,14 +194,13 @@ function hashCode(str: string): number {
 /**
  * Calculate relative path from one file path to another
  * Example: from "blog/article.html" to "assets/css/style.css" -> "../assets/css/style.css"
- * Example: from "index.html" to "assets/css/style.css" -> "assets/css/style.css"
+ * Example: from "assets/css/style.css" to "assets/font/inter.woff2" -> "../font/inter.woff2"
  */
 export function getRelativePathBetween(fromFile: string, toFile: string): string {
-  const fromParts = fromFile.split('/');
-  fromParts.pop(); // Remove the filename itself, leaving folder parts
-  const toParts = toFile.split('/');
+  const fromParts = fromFile.split('/').filter(Boolean);
+  fromParts.pop(); // Remove filename itself, leaving directory parts
+  const toParts = toFile.split('/').filter(Boolean);
 
-  // Find common root
   let common = 0;
   while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
     common++;
@@ -171,65 +214,82 @@ export function getRelativePathBetween(fromFile: string, toFile: string): string
 }
 
 /**
- * Rewrite HTML content to replace absolute or root-relative URLs with relative local paths
+ * Resolve a local relative reference (e.g. "../font/inter.woff2") against a file path (e.g. "assets/css/style.css")
+ * Returns normalized POSIX archive path like "assets/font/inter.woff2"
  */
-export function rewriteHtmlLinks(
-  html: string,
-  pagePath: string,
-  pageUrlMap: Map<string, string>, // originalUrl -> relativePath
-  assetUrlMap: Map<string, string>  // originalUrl -> relativePath
-): string {
-  // 1. Remove base tag to ensure relative resolution works properly offline
-  let rewritten = html.replace(/<base[^>]*>/gi, '<!-- base removed for offline browsing -->');
+export function resolveArchivePath(fromFile: string, relativeRef: string): string {
+  const cleanRef = relativeRef.split('#')[0].split('?')[0].trim();
+  const baseParts = fromFile.split('/').filter(Boolean);
+  baseParts.pop();
 
-  // Helper replacer for attributes
-  const replaceAttr = (fullTag: string, attr: string, rawVal: string): string => {
-    if (!rawVal || rawVal.startsWith('data:') || rawVal.startsWith('javascript:') || rawVal.startsWith('#')) {
-      return fullTag;
+  const refParts = cleanRef.split('/');
+  for (const part of refParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (baseParts.length > 0) baseParts.pop();
+    } else {
+      baseParts.push(part);
+    }
+  }
+  return baseParts.join('/');
+}
+
+/**
+ * Look up a resolved URL (without hash) in a URL -> local path map safely
+ * Handles exact matches, optional trailing slash differences, and http/https equivalence
+ */
+export function lookupUrlInMap(rawResolvedUrl: string, urlMap: Map<string, string>): string | undefined {
+  let targetNoHash = rawResolvedUrl;
+  try {
+    const u = new URL(rawResolvedUrl);
+    u.hash = '';
+    targetNoHash = u.href;
+  } catch {
+    targetNoHash = rawResolvedUrl.split('#')[0];
+  }
+
+  const direct = urlMap.get(targetNoHash);
+  if (direct) return direct;
+
+  // Try trailing slash variation on path (only when no query string or matching path)
+  try {
+    const u = new URL(targetNoHash);
+    if (u.pathname.length > 1) {
+      const toggledPath = u.pathname.endsWith('/') ? u.pathname.slice(0, -1) : `${u.pathname}/`;
+      const alt = new URL(u.href);
+      alt.pathname = toggledPath;
+      const altHit = urlMap.get(alt.href);
+      if (altHit) return altHit;
     }
 
-    // Try matching page map first
-    let localTarget: string | undefined;
+    // Try http/https swap
+    const protoSwap = new URL(targetNoHash);
+    protoSwap.protocol = protoSwap.protocol === 'https:' ? 'http:' : 'https:';
+    const protoHit = urlMap.get(protoSwap.href);
+    if (protoHit) return protoHit;
+  } catch {}
 
-    // Check exact or without trailing slash
-    for (const [origUrl, targetPath] of pageUrlMap.entries()) {
-      if (rawVal === origUrl || rawVal === origUrl.replace(/\/$/, '') || origUrl.endsWith(rawVal)) {
-        localTarget = targetPath;
-        break;
-      }
+  return undefined;
+}
+
+/**
+ * Parse a srcset string into individual { url, descriptor } items safely
+ */
+export function parseSrcsetEntries(srcset: string): Array<{ url: string; descriptor: string }> {
+  const entries: Array<{ url: string; descriptor: string }> = [];
+  if (!srcset) return entries;
+
+  const parts = srcset.split(/,(?=\s*(?:https?:|\/|\.\.?\/|[a-zA-Z0-9_-]|data:))/);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^(\S+)([\s\S]*)$/);
+    if (match) {
+      entries.push({
+        url: match[1],
+        descriptor: match[2] ? match[2].trim() : '',
+      });
     }
-
-    if (!localTarget) {
-      for (const [origUrl, targetPath] of assetUrlMap.entries()) {
-        if (rawVal === origUrl || origUrl.endsWith(rawVal)) {
-          localTarget = targetPath;
-          break;
-        }
-      }
-    }
-
-    if (localTarget) {
-      const rel = getRelativePathBetween(pagePath, localTarget);
-      return fullTag.replace(`${attr}="${rawVal}"`, `${attr}="${rel}"`).replace(`${attr}='${rawVal}'`, `${attr}='${rel}'`);
-    }
-
-    return fullTag;
-  };
-
-  // Replace href in <a>, <link>
-  rewritten = rewritten.replace(/<(a|link)\b[^>]*?\b(href)=["']([^"']+)["'][^>]*>/gi, (match, _tag, attr, val) => {
-    return replaceAttr(match, attr, val);
-  });
-
-  // Replace src in <script>, <img>, <iframe>, <source>, <audio>, <video>
-  rewritten = rewritten.replace(/<(script|img|iframe|source|audio|video|embed)\b[^>]*?\b(src)=["']([^"']+)["'][^>]*>/gi, (match, _tag, attr, val) => {
-    return replaceAttr(match, attr, val);
-  });
-
-  // Replace poster in <video>
-  rewritten = rewritten.replace(/<video\b[^>]*?\b(poster)=["']([^"']+)["'][^>]*>/gi, (match, attr, val) => {
-    return replaceAttr(match, attr, val);
-  });
-
-  return rewritten;
+  }
+  return entries;
 }
